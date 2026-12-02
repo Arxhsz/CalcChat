@@ -63,6 +63,16 @@ public extension Link {
         return PairStatus(state: r.u8(), code: r.str(), name: r.str(), message: r.str())
     }
 
+    // Register with the gateway using a name and the owner's 8-digit setup PIN.
+    func register(name: String, pin: String) throws -> PairStatus {
+        var w = PayloadWriter()
+        w.u8(4)
+        w.lstr(name)
+        w.lstr(pin)
+        var r = PayloadReader(try request(.pair, w.bytes))
+        return PairStatus(state: r.u8(), code: r.str(), name: r.str(), message: r.str())
+    }
+
     func fw(_ action: UInt8) throws -> FwStatus {
         var r = PayloadReader(try request(.fwStatus, [action]))
         return FwStatus(state: r.u8(), percent: r.u8(), current: r.str(), available: r.str(), message: r.str())

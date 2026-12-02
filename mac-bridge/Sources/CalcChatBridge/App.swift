@@ -27,7 +27,7 @@ struct CalcChatBridgeApp: App {
 }
 
 enum Pane: String, CaseIterable, Identifiable {
-    case overview = "Overview", wifi = "Wi-Fi", pairing = "Pairing", chat = "Chat",
+    case overview = "Overview", wifi = "Wi-Fi", pairing = "Setup", chat = "Chat",
          firmware = "Firmware", settings = "Settings", console = "Console"
     var id: String { rawValue }
     var icon: String {
@@ -237,32 +237,35 @@ struct WifiView: View {
 
 struct PairingView: View {
     @EnvironmentObject var m: BridgeModel
+    @State private var name = "My CE"
+    @State private var pin = ""
+
     var body: some View {
         ScrollView {
-            Card(title: "Pair with the gateway") {
+            Card(title: "Set up with the server") {
                 let s = PairState(rawValue: m.pair?.state ?? 0) ?? .none
-                switch s {
-                case .paired:
-                    Label("Paired\(m.pair?.name.isEmpty == false ? " as \"\(m.pair!.name)\"" : "").", systemImage: "checkmark.seal.fill")
+                if s == .paired {
+                    Label("Set up\(m.pair?.name.isEmpty == false ? " as \"\(m.pair!.name)\"" : "").", systemImage: "checkmark.seal.fill")
                         .foregroundStyle(.green)
-                    HStack {
-                        Button("Pair again") { m.startPairing() }
-                        Button("Delete token", role: .destructive) { m.forgetPairing() }
-                    }
-                case .waiting, .request:
-                    Text("Open your gateway dashboard (…/admin) and approve this code:")
-                    Text(m.pair?.code ?? "…")
-                        .font(.system(size: 44, weight: .semibold, design: .monospaced))
-                        .textSelection(.enabled)
-                    HStack { ProgressView().controlSize(.small); Text("Waiting for approval…") }
-                    Button("Cancel") { m.cancelPairing() }
-                case .failed, .none:
-                    if let msg = m.pair?.message, !msg.isEmpty, s == .failed {
+                    Button("Remove from this device", role: .destructive) { m.forgetPairing() }
+                } else {
+                    Text("Give this calculator a name and enter the 8-digit setup PIN from your gateway dashboard.")
+                        .foregroundStyle(.secondary)
+                    TextField("Name", text: $name).frame(maxWidth: 260)
+                    TextField("Setup PIN", text: $pin)
+                        .frame(maxWidth: 160)
+                        .font(.system(.body, design: .monospaced))
+                        .onChange(of: pin) { pin = String(pin.filter(\.isNumber).prefix(8)) }
+                    if s == .failed, let msg = m.pair?.message, !msg.isEmpty {
                         Text(msg).foregroundStyle(.red)
                     }
-                    Text("Each calculator gets its own token. You approve it on the dashboard, so nothing secret is typed anywhere.")
-                        .foregroundStyle(.secondary)
-                    Button("Get a pairing code") { m.startPairing() }.buttonStyle(.borderedProminent)
+                    if s == .request {
+                        HStack { ProgressView().controlSize(.small); Text("Setting up...") }
+                    } else {
+                        Button("Set up") { m.register(name: name, pin: pin) }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(name.isEmpty || pin.count != 8)
+                    }
                 }
             }
             .padding(20)

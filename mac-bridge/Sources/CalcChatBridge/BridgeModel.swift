@@ -143,6 +143,21 @@ final class BridgeModel: ObservableObject {
 
     // MARK: pairing
 
+    func register(name: String, pin: String) {
+        run("Setup", { try $0.register(name: name, pin: pin) }) { p in
+            self.pair = p
+            self.poll(every: 0.7, times: 40) {
+                self.run("Setup", { try $0.pair(0) }) { p in
+                    self.pair = p
+                    if p.state != PairState.request.rawValue {
+                        self.pollTimer?.invalidate()
+                        if p.state == PairState.paired.rawValue { self.loadSettings(); self.loadInfo() }
+                    }
+                }
+            }
+        }
+    }
+
     func startPairing() {
         run("Pairing", { try $0.pair(1) }) { p in
             self.pair = p

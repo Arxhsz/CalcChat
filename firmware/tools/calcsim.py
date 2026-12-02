@@ -15,9 +15,10 @@ Type a message to chat. Commands: /info /wifi /scan /join <n> /saved
 /fw (check gateway)  /fwinstall  /flash <firmware.bin> (upload over this link)
 /factory (erase everything on the ESP32)
 Self-test of the codec (no hardware): python3 tools/calcsim.py --selftest
-Requires: pip install pyserial
+Uses pyserial if installed, otherwise plain termios (macOS/Linux).
 """
 import hashlib
+import os
 import struct
 import sys
 import time
@@ -101,10 +102,49 @@ class RemoteError(Exception):
         self.code = code
 
 
+class _PosixSerial:
+    """Tiny pyserial stand-in (raw termios), used when pyserial is missing."""
+
+    def __init__(self, port):
+        import termios
+        import tty
+        self.fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        tty.setraw(self.fd)
+        a = termios.tcgetattr(self.fd)
+        a[4] = a[5] = termios.B115200
+        termios.tcsetattr(self.fd, termios.TCSANOW, a)
+
+    def write(self, b):
+        view = memoryview(b)
+        while view:
+            try:
+                n = os.write(self.fd, view)
+                view = view[n:]
+            except BlockingIOError:
+                time.sleep(0.001)
+
+    def read(self, n):
+        import select
+        r, _, _ = select.select([self.fd], [], [], 0.002)
+        if not r:
+            return b''
+        try:
+            return os.read(self.fd, n)
+        except BlockingIOError:
+            return b''
+
+    def reset_input_buffer(self):
+        import termios
+        termios.tcflush(self.fd, termios.TCIFLUSH)
+
+
 class Link:
     def __init__(self, port):
-        import serial  # pyserial
-        self.ser = serial.Serial(port, 115200, timeout=0)
+        try:
+            import serial  # pyserial
+            self.ser = serial.Serial(port, 115200, timeout=0)
+        except ImportError:
+            self.ser = _PosixSerial(port)
         self.seq = 0
         self.stats = dict(requests=0, retries=0, timeouts=0)
 

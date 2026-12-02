@@ -28,10 +28,13 @@ public final class SerialPort: @unchecked Sendable {
     // Candidate ports, newest-looking first.
     public static func list() -> [String] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: "/dev")) ?? []
-        return names
+        var out = names
             .filter { $0.hasPrefix("cu.usbmodem") || $0.hasPrefix("cu.usbserial") || $0.hasPrefix("cu.wchusbserial") }
             .sorted()
             .map { "/dev/" + $0 }
+        // firmware/tools/vesp32.py: the virtual ESP32 for testing without hardware.
+        if FileManager.default.fileExists(atPath: "/tmp/calcchat-vesp32") { out.append("/tmp/calcchat-vesp32") }
+        return out
     }
 
     public func open(baud: speed_t = 115200) throws {
