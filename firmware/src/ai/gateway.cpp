@@ -1,0 +1,540 @@
+#include "gateway.h"
+
+#include <ArduinoJson.h>
+#include <NetworkClient.h>
+#include <NetworkClientSecure.h>
+
+#include <memory>
+#include <vector>
+
+#include <calcchat_protocol.h>
+
+#include "config.h"
+#include "log.h"
+#include "net/ca_roots.h"
+#include "net/http_stream.h"
+#include "net/wifi_manager.h"
+#include "storage/settings.h"
+
+namespace {
+
+using Gateway::GenState;
+using Gateway::G_IDLE;
+using Gateway::G_RUNNING;
+using Gateway::G_DONE;
+using Gateway::G_ERROR;
+using Gateway::G_CANCELLED;
+
+enum CmdType : uint8_t { CMD_CHAT, CMD_MODELS };
+
+struct Cmd {
+    CmdType type;
+    uint16_t chatId;
+    std::string *body;   // owned by the task once queued
+};
+
+struct Model {
+    String id, label;
+};
+
+QueueHandle_t queue;
+SemaphoreHandle_t lock;
+TaskHandle_t task;
+
+// Generation state (guarded by `lock`).
+char text[CC_MAX_RESPONSE];
+uint16_t textLen = 0;
+volatile GenState state = G_IDLE;
+bool truncated = false;
+bool exists = false;
+bool finishedPending = false;
+uint16_t genChatId = 0;
+char errMsg[100] = "";
+volatile bool cancelReq = false;
+
+std::vector<Model> models;
+String defaultModel;
+bool modelsOk = false;
+
+String lastErr;
+uint32_t requests = 0;
+uint32_t firstByteMs = 0;
+
+struct Lock {
+    Lock() { xSemaphoreTake(lock, portMAX_DELAY); }
+    ~Lock() { xSemaphoreGive(lock); }
+};
+
+void setError(const char *msg) {
+    Lock l;
+    strncpy(errMsg, msg, sizeof errMsg - 1);
+    errMsg[sizeof errMsg - 1] = '\0';
+    state = G_ERROR;
+    finishedPending = true;
+    lastErr = msg;
+}
+
+void appendText(const std::string &t) {
+    Lock l;
+    size_t room = sizeof text - textLen;
+    size_t n = t.size() < room ? t.size() : room;
+    memcpy(text + textLen, t.data(), n);
+    textLen += n;
+    if (n < t.size()) truncated = true;
+}
+
+// --- HTTP over (TLS) socket --------------------------------------------------
+
+struct Conn {
+    std::unique_ptr<NetworkClient> plain;
+    std::unique_ptr<NetworkClientSecure> secure;
+    Client *c = nullptr;
+};
+
+bool openConn(const GatewayUrl &g, Conn &conn, String &err) {
+    if (g.tls) {
+        conn.secure.reset(new NetworkClientSecure());
+        conn.secure->setCACert(CA_ROOTS_PEM);
+        conn.secure->setHandshakeTimeout(GW_CONNECT_MS / 1000);
+        if (!conn.secure->connect(g.host.c_str(), g.port, GW_CONNECT_MS)) {
+            char buf[64];
+            int e = conn.secure->lastError(buf, sizeof buf);
+            err = String("TLS connect failed") + (e ? String(": ") + buf : String(""));
+            return false;
+        }
+        conn.c = conn.secure.get();
+    } else {
+        conn.plain.reset(new NetworkClient());
+        if (!conn.plain->connect(g.host.c_str(), g.port, GW_CONNECT_MS)) {
+            err = "Connect failed";
+            return false;
+        }
+        conn.c = conn.plain.get();
+    }
+    return true;
+}
+
+// Sends the request and parses the response head. Leftover body bytes from
+// the head read are returned in `rest`.
+bool request(Conn &conn, const GatewayUrl &g, const char *method, const char *path,
+             const std::string *body, HttpHead &head, std::string &rest, String &err) {
+    String token = Settings::token();
+    String req;
+    req.reserve(256);
+    req += method;
+    req += ' ';
+    req += g.prefix.c_str();
+    req += path;
+    req += " HTTP/1.1\r\nHost: ";
+    req += g.host.c_str();
+    req += "\r\nUser-Agent: CalcChat-ESP32/" FW_VERSION "\r\nAccept: application/x-ndjson, application/json\r\n";
+    req += "Authorization: Bearer " + token + "\r\nConnection: close\r\n";
+    if (body) {
+        req += "Content-Type: application/json\r\nContent-Length: ";
+        req += String((unsigned)body->size());
+        req += "\r\n";
+    }
+    req += "\r\n";
+    token = "";
+
+    if (conn.c->write((const uint8_t *)req.c_str(), req.length()) != req.length() ||
+        (body && conn.c->write((const uint8_t *)body->data(), body->size()) != body->size())) {
+        err = "Send failed";
+        return false;
+    }
+
+    uint32_t start = millis();
+    uint8_t buf[256];
+    while (!head.done()) {
+        if (cancelReq) {
+            err = "cancelled";
+            return false;
+        }
+        int avail = conn.c->available();
+        if (avail > 0) {
+            int n = conn.c->read(buf, avail < (int)sizeof buf ? avail : sizeof buf);
+            if (n <= 0) continue;
+            size_t used = head.feed(buf, n);
+            if (head.error()) {
+                err = "Bad HTTP response";
+                return false;
+            }
+            if (head.done()) rest.assign((const char *)buf + used, n - used);
+        } else if (!conn.c->connected()) {
+            err = "Connection closed";
+            return false;
+        } else if (millis() - start > GW_FIRST_BYTE_MS) {
+            err = "Gateway timed out";
+            return false;
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+    }
+    firstByteMs = millis() - start;
+    return true;
+}
+
+// Streams the body through chunked decoding + line splitting.
+template <typename F>
+bool readBody(Conn &conn, HttpHead &head, const std::string &rest, F &&onLine, String &err) {
+    ChunkedDecoder dec;
+    LineSplitter lines(2048);
+    long remaining = head.contentLength();
+    bool ok = true;
+
+    auto consume = [&](const uint8_t *p, size_t n) {
+        auto toLines = [&](const uint8_t *q, size_t k) { lines.feed(q, k, onLine); };
+        if (head.chunked()) dec.feed(p, n, toLines);
+        else toLines(p, n);
+    };
+
+    if (!rest.empty()) consume((const uint8_t *)rest.data(), rest.size());
+    if (remaining >= 0) remaining -= (long)rest.size();
+
+    uint32_t lastData = millis();
+    uint8_t buf[512];
+    for (;;) {
+        if (cancelReq) { err = "cancelled"; ok = false; break; }
+        if (head.chunked() && (dec.done() || dec.error())) {
+            if (dec.error()) { err = "Bad chunked stream"; ok = false; }
+            break;
+        }
+        if (!head.chunked() && remaining == 0) break;
+        int avail = conn.c->available();
+        if (avail > 0) {
+            int n = conn.c->read(buf, avail < (int)sizeof buf ? avail : sizeof buf);
+            if (n > 0) {
+                consume(buf, n);
+                if (remaining > 0) remaining -= n;
+                lastData = millis();
+            }
+        } else if (!conn.c->connected()) {
+            break;   // server closed: end of body (Connection: close)
+        } else if (millis() - lastData > GW_IDLE_MS) {
+            err = "Gateway stopped responding";
+            ok = false;
+            break;
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+    }
+    lines.finish(onLine);
+    return ok;
+}
+
+String errorFromLine(const std::string &line, int status) {
+    JsonDocument doc;
+    if (deserializeJson(doc, line) == DeserializationError::Ok && doc["type"] == "error") {
+        const char *m = doc["message"] | "";
+        if (*m) return String(m).substring(0, 90);
+    }
+    return String("Gateway error HTTP ") + status;
+}
+
+// --- task --------------------------------------------------------------------
+
+void runChat(uint16_t chatId, std::string *body) {
+    requests++;
+    GatewayUrl g = parseGatewayUrl(Settings::gatewayUrl().c_str());
+    if (!g.valid || !Settings::hasToken()) {
+        setError("Gateway not set up. Use Networks > Phone setup.");
+        return;
+    }
+    if (!WifiMgr::connected()) {
+        setError("Wi-Fi not connected.");
+        return;
+    }
+
+    Conn conn;
+    String err;
+    if (!openConn(g, conn, err)) {
+        setError(err.c_str());
+        return;
+    }
+    HttpHead head;
+    std::string rest;
+    if (!request(conn, g, "POST", "/v1/chat", body, head, rest, err)) {
+        conn.c->stop();
+        if (cancelReq) {
+            Lock l;
+            state = G_CANCELLED;
+            finishedPending = true;
+        } else {
+            setError(err.c_str());
+        }
+        return;
+    }
+    LOGF("gateway: HTTP %d after %lu ms", head.status(), (unsigned long)firstByteMs);
+
+    String gwError;
+    bool done = false;
+    auto onLine = [&](const std::string &line) {
+        if (head.status() != 200) {
+            if (!gwError.length()) gwError = errorFromLine(line, head.status());
+            return;
+        }
+        JsonDocument doc;
+        if (deserializeJson(doc, line) != DeserializationError::Ok) return;
+        const char *type = doc["type"] | "";
+        if (!strcmp(type, "delta")) {
+            std::string t = doc["text"] | "";
+            asciiClean(t);
+            appendText(t);
+        } else if (!strcmp(type, "done")) {
+            done = true;
+            if (doc["finish"] == "length") {
+                Lock l;
+                truncated = true;
+            }
+        } else if (!strcmp(type, "error")) {
+            gwError = String((const char *)(doc["message"] | "AI error.")).substring(0, 90);
+        }
+    };
+
+    bool ok = readBody(conn, head, rest, onLine, err);
+    conn.c->stop();
+
+    if (cancelReq) {
+        Lock l;
+        state = G_CANCELLED;
+        finishedPending = true;
+    } else if (gwError.length()) {
+        setError(gwError.c_str());
+    } else if (head.status() != 200) {
+        setError((String("Gateway error HTTP ") + head.status()).c_str());
+    } else if (!ok && !done) {
+        setError(err.c_str());
+    } else {
+        Lock l;
+        state = G_DONE;
+        finishedPending = true;
+        lastErr = "";
+    }
+    (void)chatId;
+}
+
+void runModels() {
+    GatewayUrl g = parseGatewayUrl(Settings::gatewayUrl().c_str());
+    if (!g.valid || !Settings::hasToken() || !WifiMgr::connected()) return;
+    Conn conn;
+    String err;
+    if (!openConn(g, conn, err)) {
+        lastErr = err;
+        LOGF("models: %s", err.c_str());
+        return;
+    }
+    HttpHead head;
+    std::string rest, bodyText;
+    if (!request(conn, g, "GET", "/v1/models", nullptr, head, rest, err)) {
+        conn.c->stop();
+        lastErr = err;
+        return;
+    }
+    readBody(conn, head, rest, [&](const std::string &line) {
+        if (bodyText.size() < 4096) bodyText += line;
+    }, err);
+    conn.c->stop();
+    if (head.status() != 200) {
+        lastErr = errorFromLine(bodyText, head.status());
+        LOGF("models: %s", lastErr.c_str());
+        return;
+    }
+    JsonDocument doc;
+    if (deserializeJson(doc, bodyText) != DeserializationError::Ok) return;
+    std::vector<Model> list;
+    for (JsonObject m : doc["models"].as<JsonArray>()) {
+        Model x;
+        x.id = (const char *)(m["id"] | "");
+        x.label = (const char *)(m["label"] | "");
+        if (x.id.length()) list.push_back(x);
+    }
+    Lock l;
+    models = list;
+    defaultModel = (const char *)(doc["default"] | "");
+    modelsOk = true;
+    LOGF("models: %u available, default %s", (unsigned)models.size(), defaultModel.c_str());
+}
+
+void taskMain(void *) {
+    Cmd cmd;
+    for (;;) {
+        if (xQueueReceive(queue, &cmd, portMAX_DELAY) != pdTRUE) continue;
+        if (cmd.type == CMD_CHAT) {
+            runChat(cmd.chatId, cmd.body);
+            delete cmd.body;
+        } else {
+            runModels();
+        }
+    }
+}
+
+} // namespace
+
+namespace Gateway {
+
+void begin() {
+    lock = xSemaphoreCreateMutex();
+    queue = xQueueCreate(4, sizeof(Cmd));
+    // TLS handshakes need a large stack.
+    xTaskCreatePinnedToCore(taskMain, "gateway", 16384, nullptr, 1, &task, 0);
+}
+
+bool configured() {
+    return parseGatewayUrl(Settings::gatewayUrl().c_str()).valid && Settings::hasToken();
+}
+
+bool busy() { return state == G_RUNNING; }
+
+bool startChat(uint16_t chatId, std::string body) {
+    {
+        Lock l;
+        if (state == G_RUNNING) return false;
+        textLen = 0;
+        truncated = false;
+        errMsg[0] = '\0';
+        exists = true;
+        finishedPending = false;
+        genChatId = chatId;
+        cancelReq = false;
+        state = G_RUNNING;
+    }
+    // Add the selected model, if any.
+    String id = Settings::modelId();
+    if (id.length()) {
+        JsonDocument doc;
+        if (deserializeJson(doc, body) == DeserializationError::Ok) {
+            doc["model"] = id;
+            body.clear();
+            serializeJson(doc, body);
+        }
+    }
+    Cmd cmd{CMD_CHAT, chatId, new std::string(std::move(body))};
+    if (xQueueSend(queue, &cmd, 0) != pdTRUE) {
+        delete cmd.body;
+        setError("Gateway queue full.");
+        return true;
+    }
+    return true;
+}
+
+void cancel() {
+    if (state == G_RUNNING) cancelReq = true;
+}
+
+bool hasGeneration() { return exists; }
+
+size_t readStream(uint16_t offset, uint8_t *out, size_t cap, uint8_t *flags) {
+    Lock l;
+    *flags = 0;
+    if (!exists) {
+        *flags = CC_STREAM_IDLE | CC_STREAM_DONE;
+        return 0;
+    }
+    bool finished = state != G_RUNNING;
+    // With streaming off, hold text back until the reply is complete.
+    if (!finished && !Settings::streaming()) return 0;
+
+    size_t n = 0;
+    if (offset < textLen) {
+        n = textLen - offset;
+        if (n > cap) n = cap;
+        memcpy(out, text + offset, n);
+        if (finished && offset + n == textLen && state != G_ERROR) *flags |= CC_STREAM_DONE;
+    } else if (finished) {
+        if (state == G_ERROR) {
+            n = strlen(errMsg);
+            if (n > cap) n = cap;
+            memcpy(out, errMsg, n);
+            *flags |= CC_STREAM_ERROR | CC_STREAM_DONE;
+        } else {
+            *flags |= CC_STREAM_DONE;
+        }
+    }
+    if (truncated && (*flags & CC_STREAM_DONE)) *flags |= CC_STREAM_TRUNCATED;
+    return n;
+}
+
+bool takeFinished(uint16_t *chatId, std::string *out, bool *cancelled, bool *error) {
+    Lock l;
+    if (!finishedPending) return false;
+    finishedPending = false;
+    *chatId = genChatId;
+    out->assign(text, textLen);
+    *cancelled = state == G_CANCELLED;
+    *error = state == G_ERROR;
+    return true;
+}
+
+std::string buildChatBody(const std::string &tr) {
+    // Split the flat transcript into messages, newest last.
+    struct Msg { char role; size_t start, len; };
+    std::vector<Msg> msgs;
+    for (size_t i = 0; i < tr.size();) {
+        char role = tr[i];
+        if (role != CC_ROLE_USER && role != CC_ROLE_ASSISTANT) { i++; continue; }
+        size_t j = i + 1;
+        while (j < tr.size() && tr[j] != CC_ROLE_USER && tr[j] != CC_ROLE_ASSISTANT) j++;
+        if (j > i + 1) msgs.push_back({role, i + 1, j - i - 1});
+        i = j;
+    }
+    // Keep the newest messages within the context budget.
+    size_t total = 0, first = msgs.size();
+    while (first > 0 && total + msgs[first - 1].len <= CHAT_CONTEXT_MAX) total += msgs[--first].len;
+    if (first == msgs.size() && !msgs.empty()) first = msgs.size() - 1;
+    while (first < msgs.size() && msgs[first].role != CC_ROLE_USER) first++;
+
+    JsonDocument doc;
+    JsonArray arr = doc["messages"].to<JsonArray>();
+    for (size_t k = first; k < msgs.size(); k++) {
+        JsonObject m = arr.add<JsonObject>();
+        m["role"] = msgs[k].role == CC_ROLE_USER ? "user" : "assistant";
+        m["content"] = tr.substr(msgs[k].start, msgs[k].len);
+    }
+    doc["max_chars"] = GW_MAX_CHARS;
+    std::string out;
+    serializeJson(doc, out);
+    return out;
+}
+
+void refreshModels() {
+    Cmd cmd{CMD_MODELS, 0, nullptr};
+    xQueueSend(queue, &cmd, 0);
+}
+
+bool modelsLoaded() { return modelsOk; }
+
+String modelLabels() {
+    Lock l;
+    String s;
+    for (size_t i = 0; i < models.size(); i++) {
+        if (i) s += '\n';
+        s += models[i].label;
+    }
+    return s;
+}
+
+String currentModelLabel() {
+    Lock l;
+    String id = Settings::modelId();
+    if (!id.length()) id = defaultModel;
+    for (auto &m : models)
+        if (m.id == id) return m.label;
+    return id;
+}
+
+bool selectModelByLabel(const String &label) {
+    Lock l;
+    for (auto &m : models) {
+        if (m.label == label || m.id == label) {
+            Settings::setModelId(m.id);
+            return true;
+        }
+    }
+    return false;
+}
+
+String lastError() { return lastErr; }
+uint32_t requestCount() { return requests; }
+uint32_t lastFirstByteMs() { return firstByteMs; }
+
+} // namespace Gateway

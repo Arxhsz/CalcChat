@@ -1,0 +1,24 @@
+# CE toolchain output
+calculator-ce/bin/
+calculator-ce/obj/
+# host tests
+calculator-ce/tests/host_test
+calculator-ce/tests/*.dSYM/
+# PlatformIO
+firmware/.pio/
+# OS / secrets
+.DS_Store
+.env
+*.secret
+secrets.h
+
+# backend
+backend/node_modules/
+backend/.dev.vars
+backend/.wrangler/
+backend/.device-token
+backend/.gateway-url
+backend/.dev.vars.tmp
+firmware/test/host/test_http_stream
+firmware/test/host/*.dSYM/
+__pycache__/

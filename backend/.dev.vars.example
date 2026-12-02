@@ -1,0 +1,7 @@
+# Copy to .dev.vars for local development. .dev.vars is git-ignored.
+# Generate a device token with:  npm run token
+DEVICE_TOKENS=bench:REPLACE_WITH_GENERATED_TOKEN
+
+# Only needed to try real providers locally (`npm run dev` uses the mock).
+# GROQ_API_KEY=
+# GEMINI_API_KEY=

@@ -1,0 +1,62 @@
+# CalcChat AI gateway — Cloudflare Worker
+# Secrets (never in this file):  npx wrangler secret put GROQ_API_KEY
+#                                npx wrangler secret put GEMINI_API_KEY   (optional)
+#                                npx wrangler secret put DEVICE_TOKENS
+name = "calcchat-gateway"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+workers_dev = true
+
+# Workers AI binding (free 10,000 neurons/day). On the Workers FREE plan
+# usage beyond that fails; on the PAID plan it is billed. Remove this block
+# if your account is on the Paid plan and you want zero billing risk.
+[ai]
+binding = "AI"
+
+[observability]
+enabled = true
+
+[vars]
+DEFAULT_MODEL = "fast"
+# Fallback is OFF. To enable, list model ids, e.g. "cf-llama". Only models
+# below can be used, so a paid service is never added implicitly.
+FALLBACK = ""
+RATE_PER_MIN = "10"
+MAX_CONTEXT_CHARS = "12000"
+# Model ids change often: verify with `npm run check-models` before deploy.
+# A model whose provider key/binding is missing is hidden automatically.
+MODELS = '''
+[
+  {"id": "fast",     "label": "Groq fast",    "provider": "groq",
+   "model": "openai/gpt-oss-20b",  "max_tokens": 1500,
+   "extra": {"reasoning_effort": "low"}},
+  {"id": "smart",    "label": "Groq smart",   "provider": "groq",
+   "model": "openai/gpt-oss-120b", "max_tokens": 1500,
+   "extra": {"reasoning_effort": "low"}},
+  {"id": "gemini",   "label": "Gemini Flash", "provider": "gemini",
+   "model": "gemini-flash-latest", "max_tokens": 1500},
+  {"id": "cf-llama", "label": "CF Llama 8B",  "provider": "workers-ai",
+   "model": "@cf/meta/llama-3.1-8b-instruct", "max_tokens": 1000}
+]
+'''
+
+# Local development with a fake provider (no keys, no quota, no login):
+#   npm run dev
+[env.dev]
+name = "calcchat-gateway-dev"
+
+[env.dev.vars]
+DEFAULT_MODEL = "mock"
+FALLBACK = ""
+RATE_PER_MIN = "30"
+MAX_CONTEXT_CHARS = "12000"
+MOCK_ENABLED = "1"
+MOCK_DELAY_MS = "40"
+MODELS = '''
+[
+  {"id": "mock", "label": "Mock (local)", "provider": "mock"},
+  {"id": "fast", "label": "Groq fast", "provider": "groq",
+   "model": "openai/gpt-oss-20b", "max_tokens": 1500,
+   "extra": {"reasoning_effort": "low"}}
+]
+'''
