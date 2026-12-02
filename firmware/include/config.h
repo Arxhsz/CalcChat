@@ -6,8 +6,8 @@
 #define FW_NAME           "CalcChat"
 #define FW_VERSION_MAJOR  0
 #define FW_VERSION_MINOR  2
-#define FW_VERSION_PATCH  0
-#define FW_VERSION        "0.2.0"
+#define FW_VERSION_PATCH  1
+#define FW_VERSION        "0.2.1"
 
 // Which OTA image this build takes from the gateway (manifest variant).
 #ifndef FW_VARIANT
@@ -16,6 +16,9 @@
 
 // Calculator link. 115200 matches CE divisor 26 if the CE UART clock is
 // 3 MHz (CEmu model). UNVERIFIED on hardware; change both sides together.
+#ifndef CC_LINK_TILINK
+#define CC_LINK_TILINK    0      // 1 = TI-84 Plus SE link port (env:se)
+#endif
 #ifndef CC_LINK_USB
 #define CC_LINK_USB       0      // 1 = protocol over USB CDC (bench mode)
 #endif

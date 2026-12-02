@@ -14,6 +14,9 @@
 #include "power/sleep_manager.h"
 #include "storage/chat_store.h"
 #include "storage/settings.h"
+#if CC_LINK_TILINK
+#include "protocol/tilink.h"
+#endif
 
 namespace Log {
 volatile bool quiet = false;
@@ -527,8 +530,16 @@ void initLink(Link &link, Stream *port, bool usbTap) {
 
 namespace ProtoServer {
 
+#if CC_LINK_TILINK
+TiLinkStream tilink;
+#endif
+
 void begin() {
-#if CC_LINK_USB
+#if CC_LINK_TILINK
+    tilink.begin(PIN_CALC_TIP, PIN_CALC_RING);
+    initLink(links[0], &tilink, false);
+    initLink(links[1], &Serial, true);
+#elif CC_LINK_USB
     initLink(links[0], &Serial, false);   // bench: protocol only on USB
 #else
     Serial1.setRxBufferSize(CALC_RX_BUFFER);
@@ -539,7 +550,9 @@ void begin() {
 }
 
 void end() {
-#if !CC_LINK_USB
+#if CC_LINK_TILINK
+    tilink.end();
+#elif !CC_LINK_USB
     Serial1.flush();
     Serial1.end();
     // Float our TX so it cannot back-power the calculator's UART pin.
