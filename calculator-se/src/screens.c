@@ -449,66 +449,88 @@ void scr_networks(void)
 
 /* ---- pairing / update / reset ---------------------------------------- */
 
-void scr_pair(void)
+/* First-run setup: welcome -> Wi-Fi -> name -> setup PIN. The ESP32
+ * registers itself with the gateway; nothing else is needed. */
+static bool registered(void)
 {
     link_reply_t r;
-    uint8_t act = CC_PAIR_ACT_START;
-    if (!need_link())
-        return;
-    if (g_link.wifi != CC_WIFI_CONNECTED) {
-        ui_message("Pair", "Connect to Wi-Fi first (Networks).");
-        return;
-    }
-    ui_busy("Getting a code...");
-    link_status_t st = link_request(CC_PAIR, &act, 1, &r);
-    act = CC_PAIR_ACT_STATUS;
-    for (;;) {
-        if (st != LINK_OK) {
-            fail("Pairing", st, &r);
-            return;
-        }
-        pr_t p;
-        pr_init(&p, r.data, r.len);
-        uint8_t state = pr_u8(&p);
-        char code[12], name[CC_MAX_TITLE + 1], msg[48];
-        pr_str(&p, code, sizeof code);
-        pr_str(&p, name, sizeof name);
-        pr_str(&p, msg, sizeof msg);
+    uint8_t act = CC_PAIR_ACT_STATUS;
+    return link_request(CC_PAIR, &act, 1, &r) == LINK_OK && r.len && r.data[0] == CC_PAIR_PAIRED;
+}
 
-        ui_header("Pair Calculator");
-        if (state == CC_PAIR_WAITING && code[0]) {
-            lcd_center(BODY_Y, "Enter this code at");
-            lcd_center(BODY_Y + 6, "arxhsz.github.io/");
-            lcd_center(BODY_Y + 12, "CalcChat/pair.html");
-            lcd_text2((uint8_t)((LCD_W - strlen(code) * 8) / 2), BODY_Y + 22, code);
-            lcd_center(BODY_Y + 38, "Waiting...");
-        } else if (state == CC_PAIR_PAIRED) {
-            lcd_center(BODY_Y + 12, "Paired!");
-            lcd_center(BODY_Y + 24, name);
-        } else if (state == CC_PAIR_REQUEST) {
-            lcd_center(BODY_Y + 18, "Getting a code...");
-        } else {
-            lcd_center(BODY_Y + 6, "Pairing stopped");
-            ui_wrap(BODY_Y + 18, 4, msg);
-        }
-        bool waiting = state == CC_PAIR_WAITING || state == CC_PAIR_REQUEST;
-        ui_softkeys(waiting ? "Stop" : "Back", "", "", "", waiting ? "" : "Done");
+bool scr_setup(bool first_run)
+{
+    link_reply_t r;
+    pw_t w;
+    char name[CC_MAX_TITLE + 1];
+
+    if (first_run) {
+        ui_header("Welcome");
+        lcd_text2(16, BODY_Y + 2, "CalcChat");
+        lcd_center(BODY_Y + 20, "Let's set you up:");
+        lcd_center(BODY_Y + 28, "Wi-Fi, a name, a PIN.");
+        ui_softkeys("Later", "", "", "", "Start");
         lcd_show();
-        if (!waiting) {
-            ui_key();
-            return;
-        }
-        for (uint8_t t = 0; t < 20; t++) {           /* ~1 s, keys stay live */
-            uint8_t k = ui_poll();
-            if (k == K_YEQU || k == K_CLEAR) {
-                act = CC_PAIR_ACT_CANCEL;
-                link_request(CC_PAIR, &act, 1, &r);
-                return;
-            }
-            delay_ms(50);
-        }
-        st = link_request(CC_PAIR, &act, 1, &r);
+        uint8_t k = ui_key();
+        if (k != K_ENTER && k != K_GRAPH)
+            return false;
     }
+    /* 1: Wi-Fi */
+    while (g_link.wifi != CC_WIFI_CONNECTED) {
+        scan_and_join();
+        for (uint8_t i = 0; i < 20 && g_link.wifi != CC_WIFI_CONNECTED; i++) {
+            ui_busy("Connecting...");
+            delay_ms(1000);
+            net_status_line(TEXT_RAM);
+        }
+        if (g_link.wifi != CC_WIFI_CONNECTED &&
+            !ui_confirm("Wi-Fi", "Not connected. Try again?"))
+            return false;
+    }
+    /* 2: name */
+    strcpy(name, "My SE");
+    if (!ui_input("Setup 2/3", "Name this calculator:", name, sizeof name, false) || !name[0])
+        return false;
+    /* 3: PIN, until it works */
+    for (;;) {
+        prompt[0] = '\0';
+        if (!ui_input("Setup 3/3", "8-digit setup PIN:", prompt, CC_SETUP_PIN_LEN + 1, false))
+            return false;
+        pw_init(&w, req, sizeof req);
+        pw_u8(&w, CC_PAIR_ACT_REGISTER);
+        pw_lstr(&w, name);
+        pw_lstr(&w, prompt);
+        ui_busy("Setting up...");
+        link_status_t st = link_request(CC_PAIR, req, w.len, &r);
+        memset(prompt, 0, CC_SETUP_PIN_LEN + 1);
+        if (st != LINK_OK) {
+            fail("Setup", st, &r);
+            continue;
+        }
+        uint8_t state = CC_PAIR_REQUEST;
+        for (uint8_t i = 0; i < 40 && state == CC_PAIR_REQUEST; i++) {
+            uint8_t act = CC_PAIR_ACT_STATUS;
+            delay_ms(500);
+            if (link_request(CC_PAIR, &act, 1, &r) == LINK_OK && r.len)
+                state = r.data[0];
+        }
+        if (state == CC_PAIR_PAIRED)
+            break;
+        /* Message is the 3rd string after the state byte. */
+        pr_t p;
+        pr_init(&p, r.data + 1, r.len - 1);
+        pr_str(&p, TEXT_RAM, 2);
+        pr_str(&p, TEXT_RAM, 2);
+        pr_str(&p, TEXT_RAM, 64);
+        ui_message("Setup", TEXT_RAM[0] ? TEXT_RAM : "Setup failed.");
+    }
+    ui_message("All set", "You're ready. Pick New Chat and ask anything.");
+    return true;
+}
+
+bool scr_needs_setup(void)
+{
+    return g_link.up && !registered();
 }
 
 void scr_update(void)
@@ -653,34 +675,26 @@ static void next_model(void)
 void scr_settings(void)
 {
     static const char *const items[] = {
-        "Pair calculator", "ESP32 update", "AI model (next)", "Streaming on/off",
+        "Set up again", "ESP32 update", "AI model (next)",
         "Reconnect ESP32", "Factory reset",
     };
     uint8_t sel = 0;
     for (;;) {
-        int pick = ui_menu("Settings", items, 6, sel);
+        int pick = ui_menu("Settings", items, 5, sel);
         if (pick < 0)
             return;
         sel = (uint8_t)pick;
-        if (pick != 4 && !need_link())
+        if (pick != 3 && !need_link())
             continue;
         switch (pick) {
-        case 0: scr_pair(); break;
+        case 0: scr_setup(false); break;
         case 1: scr_update(); break;
         case 2: next_model(); break;
-        case 3: {
-            char v[4];
-            setting_text(CC_SET_STREAMING, 0, v, sizeof v);
-            setting_text(CC_SET_STREAMING, v[0] == '1' ? "0" : "1", v, sizeof v);
-            ui_message("Streaming", v[0] == '1' ? "On: text appears as it arrives." :
-                       "Off: the reply appears when complete.");
-            break;
-        }
-        case 4:
+        case 3:
             ui_busy("Reconnecting...");
             ui_message("ESP32", link_hello() == LINK_OK ? "Connected." : "Not responding.");
             break;
-        case 5:
+        case 4:
             if (scr_factory_reset())
                 g_quit = true;
             break;

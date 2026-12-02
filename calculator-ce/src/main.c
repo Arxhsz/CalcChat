@@ -12,8 +12,12 @@ int main(void)
     app_load_config();
     ui_init(g_cfg.theme);
 
-    if (scr_startup())
+    if (scr_startup()) {
+        /* First run (or after a factory reset): set up before the menu. */
+        if (g_link.up && !pair_is_done())
+            scr_setup(true);
         scr_menu();
+    }
 
     /* Let the ESP32 save state and go back to deep sleep. */
     if (g_link.up) {

@@ -1,6 +1,6 @@
 // Minimal Cloudflare D1 stand-in backed by Node's built-in SQLite, so the
 // gateway's real SQL runs in tests.
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
 class Stmt {
@@ -36,9 +36,12 @@ class Stmt {
 }
 
 export class FakeD1 {
-  constructor(migration = new URL('../../migrations/0001_init.sql', import.meta.url)) {
+  constructor() {
     this.db = new DatabaseSync(':memory:');
-    this.db.exec(readFileSync(migration, 'utf8'));
+    const dir = new URL('../../migrations/', import.meta.url);
+    for (const f of readdirSync(dir).filter((x) => x.endsWith('.sql')).sort()) {
+      this.db.exec(readFileSync(new URL(f, dir), 'utf8'));
+    }
   }
 
   prepare(sql) {

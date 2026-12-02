@@ -214,6 +214,22 @@ void handle(Link &link, uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *
             Gateway::pairCancel();
         } else if (action == CC_PAIR_ACT_FORGET) {
             Gateway::pairForget();
+        } else if (action == CC_PAIR_ACT_REGISTER) {
+            char name[CC_MAX_TITLE + 1], pin[16];
+            pr_lstr(&r, name, sizeof name);
+            pr_lstr(&r, pin, sizeof pin);
+            if (r.err || !name[0] || strlen(pin) != CC_SETUP_PIN_LEN) {
+                memset(pin, 0, sizeof pin);
+                error(w, rtype, CC_ERR_BAD_PAYLOAD, "Need a name and the 8-digit setup PIN.");
+                break;
+            }
+            if (!WifiMgr::connected()) {
+                memset(pin, 0, sizeof pin);
+                error(w, rtype, CC_ERR_NO_WIFI, "Connect to Wi-Fi first.");
+                break;
+            }
+            Gateway::pairRegister(name, pin);
+            memset(pin, 0, sizeof pin);
         }
         pw_u8(w, Gateway::pairState());
         pw_str(w, Gateway::pairCode().c_str());

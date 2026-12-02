@@ -114,7 +114,7 @@ static const char *label(uint16_t i, void *ctx, const char **right)
         return "UART divisor";
     case S_PAIR:
         *right = NULL;
-        return "Pair calculator";
+        return "Set up again (Wi-Fi, name)";
     case S_UPDATE:
         *right = NULL;
         return "ESP32 firmware update";
@@ -249,7 +249,7 @@ static void activate(uint16_t i)
         break;
 
     case S_PAIR:
-        scr_pair();
+        scr_setup(false);
         break;
 
     case S_UPDATE:

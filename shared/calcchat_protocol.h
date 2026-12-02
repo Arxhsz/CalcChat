@@ -121,8 +121,11 @@ enum cc_pair_action {
     CC_PAIR_ACT_STATUS = 0,
     CC_PAIR_ACT_START  = 1,   /* get a code from the gateway             */
     CC_PAIR_ACT_CANCEL = 2,   /* stop waiting for approval               */
-    CC_PAIR_ACT_FORGET = 3    /* delete this device's token              */
+    CC_PAIR_ACT_FORGET = 3,   /* delete this device's token              */
+    CC_PAIR_ACT_REGISTER = 4  /* + lstr name, lstr setup PIN: the ESP32
+                                 registers itself with the gateway        */
 };
+#define CC_SETUP_PIN_LEN      8u
 enum cc_pair_state {
     CC_PAIR_NONE      = 0,    /* no token                                */
     CC_PAIR_REQUEST   = 1,    /* asking the gateway for a code           */

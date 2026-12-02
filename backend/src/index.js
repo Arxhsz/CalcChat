@@ -9,6 +9,7 @@ import { LIMITS, VERSION, loadConfig } from './config.js';
 import { GatewayError, errorResponse } from './errors.js';
 import * as firmware from './firmware.js';
 import { pairPoll, pairStart } from './pairing.js';
+import { newPin, register, setupPin } from './register.js';
 import { allow } from './ratelimit.js';
 import { Store } from './store.js';
 
@@ -89,6 +90,18 @@ async function route(request, env, deps) {
       return await env.ASSETS.fetch(new Request(new URL('/admin.html', url), request));
     }
 
+    // --- self-registration (name + setup PIN, no token yet) --------------
+    if (path === '/v1/pair/register') {
+      if (request.method !== 'POST') throw new GatewayError('not_found', 'Not found.');
+      const ip = request.headers.get('cf-connecting-ip') || 'local';
+      const rl = allow(`reg:${ip}`, 10, now);
+      if (!rl.ok) {
+        throw new GatewayError('rate_limited', `Too many requests. Wait ${rl.retryAfter}s.`,
+          { retryAfter: rl.retryAfter });
+      }
+      return json(await register(await readJson(request), needStore(store), env, ip, now));
+    }
+
     // --- pairing (no token yet) ------------------------------------------
     if (path === '/v1/pair/start' || path === '/v1/pair/poll') {
       if (request.method !== 'POST') throw new GatewayError('not_found', 'Not found.');
@@ -109,6 +122,14 @@ async function route(request, env, deps) {
       const s = needStore(store);
       if (path === '/v1/admin/overview' && request.method === 'GET') {
         return json(await overview(s, env, now));
+      }
+      if (path === '/v1/admin/setup-pin' && request.method === 'GET') {
+        return json({ pin: await setupPin(s) });
+      }
+      if (path === '/v1/admin/setup-pin' && request.method === 'POST') {
+        const pin = newPin();
+        await s.putSetting('setup_pin', pin);
+        return json({ pin });
       }
       if (path === '/v1/admin/pair' && request.method === 'POST') {
         return json(await approveByCode(s, await readJson(request), now));

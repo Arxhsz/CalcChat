@@ -26,7 +26,7 @@ using Gateway::G_DONE;
 using Gateway::G_ERROR;
 using Gateway::G_CANCELLED;
 
-enum CmdType : uint8_t { CMD_CHAT, CMD_MODELS, CMD_PAIR_START, CMD_PAIR_POLL, CMD_FW_CHECK, CMD_FW_INSTALL, CMD_FW_STAGE };
+enum CmdType : uint8_t { CMD_CHAT, CMD_MODELS, CMD_PAIR_START, CMD_PAIR_POLL, CMD_FW_CHECK, CMD_FW_INSTALL, CMD_FW_STAGE, CMD_PAIR_REGISTER };
 
 struct Cmd {
     CmdType type;
@@ -60,6 +60,7 @@ bool modelsOk = false;
 // Pairing (written by the task, read by the loop; short strings under lock).
 volatile uint8_t pairSt = CC_PAIR_NONE;
 String pairCode_, pairMsg_, pairSecret_;
+String regName_, regPin_;
 uint32_t pairStartMs = 0, pairPollMs = 0;
 volatile bool pairPollQueued = false;
 
@@ -439,6 +440,36 @@ void runPairStart() {
     pairMsg_ = pairCode_.length() ? "Approve this code on the dashboard." : "Gateway sent no code.";
 }
 
+void runPairRegister() {
+    JsonDocument req, res;
+    {
+        Lock l;
+        req["name"] = regName_;
+        req["pin"] = regPin_;
+        regPin_ = "";            // never kept after the request
+    }
+    req["device_id"] = Settings::deviceId();
+    req["model"] = "esp32-s3";
+    req["firmware"] = FW_VERSION;
+    std::string body;
+    serializeJson(req, body);
+    int status = 0;
+    String err;
+    bool ok = jsonCall("POST", "/v1/pair/register", &body, false, res, status, err);
+    std::fill(body.begin(), body.end(), '\0');
+    if (!ok) {
+        setPair(CC_PAIR_FAILED, err);
+        return;
+    }
+    const char *tok = res["token"] | "";
+    if (strlen(tok) < 16) { setPair(CC_PAIR_FAILED, "Gateway sent a bad token."); return; }
+    Settings::setToken(tok);
+    Settings::setDeviceName((const char *)(res["name"] | ""));
+    setPair(CC_PAIR_PAIRED, "Paired.");
+    LOGF("pair: registered as '%s'", Settings::deviceName().c_str());
+    runModels();
+}
+
 void runPairPoll() {
     pairPollQueued = false;
     if (pairSt != CC_PAIR_WAITING) return;
@@ -656,6 +687,7 @@ void taskMain(void *) {
         case CMD_MODELS: runModels(); break;
         case CMD_PAIR_START: runPairStart(); break;
         case CMD_PAIR_POLL: runPairPoll(); break;
+        case CMD_PAIR_REGISTER: runPairRegister(); break;
         case CMD_FW_CHECK: runFwCheck(); fwQueued = false; break;
         case CMD_FW_INSTALL: runFwInstall(); fwQueued = false; break;
         case CMD_FW_STAGE: runFwDownload(false); fwQueued = false; break;
@@ -718,6 +750,17 @@ void pairStart() {
     if (pairSt == CC_PAIR_REQUEST || pairSt == CC_PAIR_WAITING) return;
     setPair(CC_PAIR_REQUEST, "Asking the gateway for a code...");
     queueCmd(CMD_PAIR_START);
+}
+
+void pairRegister(const String &name, const String &pin) {
+    if (pairSt == CC_PAIR_REQUEST || pairSt == CC_PAIR_WAITING) return;
+    {
+        Lock l;
+        regName_ = name;
+        regPin_ = pin;
+    }
+    setPair(CC_PAIR_REQUEST, "Setting up with the server...");
+    queueCmd(CMD_PAIR_REGISTER);
 }
 
 void pairCancel() {

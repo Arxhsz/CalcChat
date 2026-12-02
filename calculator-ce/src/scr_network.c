@@ -128,7 +128,9 @@ static bool run_scan(char *err, uint16_t cap)
     }
 }
 
-static void connect_to(const net_t *n)
+static char joined_ssid[CC_MAX_SSID + 1];
+
+static bool connect_to(const net_t *n)
 {
     char pass[CC_MAX_WIFI_PASS + 1] = "";
     char label[64];
@@ -136,7 +138,7 @@ static void connect_to(const net_t *n)
     if (n->secure) {
         snprintf(label, sizeof label, "Password for %s:", n->ssid);
         if (!ui_prompt_text("Wi-Fi Password", label, pass, sizeof pass, true))
-            return;
+            return false;
     }
 
     uint8_t pl[CC_MAX_SSID + CC_MAX_WIFI_PASS + 4];
@@ -149,11 +151,15 @@ static void connect_to(const net_t *n)
     link_reply_t r;
     link_status_t st = link_request(CC_NET_CONNECT, pl, w.len, &r);
     memset(pl, 0, sizeof pl);
-    if (st != LINK_OK)
+    if (st != LINK_OK) {
         ui_message("Connect failed", link_error_text(st, &r));
+        return false;
+    }
+    strcpy(joined_ssid, n->ssid);
+    return true;
 }
 
-static void scan_screen(void)
+static bool scan_screen(void)
 {
     char err[48] = "";
     uint16_t sel = 0, top = 0;
@@ -182,7 +188,7 @@ static void scan_screen(void)
 
         uint8_t k = ui_wait_key();
         if (k == sk_Yequ || k == sk_Clear)
-            return;
+            return false;
         if (k == sk_Up && sel)
             sel--;
         if (k == sk_Down && sel + 1 < scan_count)
@@ -190,9 +196,39 @@ static void scan_screen(void)
         if (k == sk_Trace)
             rescan = true;
         if ((k == sk_Enter || k == sk_Graph) && scan_count) {
-            connect_to(&scan_nets[sel]);
-            return;
+            if (connect_to(&scan_nets[sel]))
+                return true;
         }
+    }
+}
+
+/* Setup wizard step: make sure Wi-Fi is connected. Returns false if the
+ * user backs out. */
+bool net_setup_wifi(void)
+{
+    for (;;) {
+        ui_busy("Checking Wi-Fi...");
+        if (!fetch_status())
+            return false;
+        if (st_state == CC_WIFI_CONNECTED)
+            return true;
+        if (!scan_screen())
+            return false;
+
+        /* Follow the attempt for up to 20 s. */
+        clock_t t0 = clock();
+        while (TICKS_SINCE(t0) < MS_TO_TICKS(20000)) {
+            char m[64];
+            snprintf(m, sizeof m, "Connecting to %s...", joined_ssid);
+            ui_busy(m);
+            delay(1000);
+            if (fetch_status() && (st_state == CC_WIFI_CONNECTED || st_state == CC_WIFI_FAILED))
+                break;
+        }
+        if (st_state == CC_WIFI_CONNECTED)
+            return true;
+        ui_message("Wi-Fi", "Could not connect. Check the password and that the "
+                   "network is 2.4 GHz, then try again.");
     }
 }
 
@@ -271,7 +307,7 @@ void scr_networks(void)
             break;
         case sk_Window:
             if (ok)
-                scan_screen();
+                (void)scan_screen();
             reload = true;
             break;
         case sk_Trace:

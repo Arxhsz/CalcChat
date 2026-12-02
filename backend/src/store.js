@@ -111,6 +111,49 @@ export class Store {
     ]);
   }
 
+  // --- settings + self-registration ---------------------------------------
+
+  setting(key) {
+    return this.db.prepare('SELECT value FROM settings WHERE key = ?').bind(key).first('value');
+  }
+
+  putSetting(key, value) {
+    return this.db.prepare(
+      'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+    ).bind(key, value).run();
+  }
+
+  async fails(keys, hour) {
+    const r = await this.db.prepare(
+      `SELECT key, fails FROM register_fails WHERE hour = ? AND key IN (${keys.map(() => '?').join(',')})`,
+    ).bind(hour, ...keys).all();
+    return Object.fromEntries(r.results.map((x) => [x.key, x.fails]));
+  }
+
+  addFail(keys, hour) {
+    return this.db.batch([
+      ...keys.map((k) => this.db.prepare(
+        `INSERT INTO register_fails (key, hour, fails) VALUES (?, ?, 1)
+         ON CONFLICT(key, hour) DO UPDATE SET fails = fails + 1`,
+      ).bind(k, hour)),
+      this.db.prepare('DELETE FROM register_fails WHERE hour < ?').bind(hour - 24),
+    ]);
+  }
+
+  countActive() {
+    return this.db.prepare("SELECT COUNT(*) AS n FROM devices WHERE status = 'active'").first('n');
+  }
+
+  register({ id, name, tokenHash, hwModel, firmware, now }) {
+    return this.db.prepare(
+      `INSERT INTO devices (id, name, status, token_hash, hw_model, firmware, created_at, approved_at)
+       VALUES (?, ?, 'active', ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET name = excluded.name, status = 'active',
+         token_hash = excluded.token_hash, token_once = NULL, code = NULL, poll_hash = NULL,
+         hw_model = excluded.hw_model, firmware = excluded.firmware, approved_at = excluded.approved_at`,
+    ).bind(id, name, tokenHash, hwModel, firmware, now, now).run();
+  }
+
   // --- usage -------------------------------------------------------------
 
   deviceRequestsToday(device, now) {

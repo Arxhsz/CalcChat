@@ -23,7 +23,7 @@ enabled = true
 [[d1_databases]]
 binding = "DB"
 database_name = "calcchat"
-database_id = "REPLACE_WITH_D1_ID"
+database_id = "c39ae931-835c-4e55-945b-fe08f608b37e"
 migrations_dir = "migrations"
 
 # Dashboard page + published ESP32 firmware. Every request goes through the
@@ -46,6 +46,8 @@ GITHUB_REPO = "Arxhsz/CalcChat"
 # Web pages allowed to call the admin API from a browser (they still need
 # the admin token): the GitHub Pages pairing site.
 ALLOWED_ORIGINS = "https://arxhsz.github.io"
+# Most calculators that can be registered at once (setup PIN).
+MAX_DEVICES = "10"
 # AI requests per calculator per UTC day (0 = no cap). Shares the free quota
 # fairly between several calculators.
 DEVICE_DAILY_LIMIT = "300"

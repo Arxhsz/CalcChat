@@ -79,5 +79,8 @@ void ui_busy(const char *msg);
 /* Full-screen text entry. Returns false if cancelled. */
 bool ui_prompt_text(const char *title, const char *label, char *buf,
                     uint16_t cap, bool masked);
+/* Same, starting in a given typing mode (INPUT_LOWER/UPPER/NUM). */
+bool ui_prompt_text_ex(const char *title, const char *label, char *buf,
+                       uint16_t cap, bool masked, uint8_t mode);
 
 #endif

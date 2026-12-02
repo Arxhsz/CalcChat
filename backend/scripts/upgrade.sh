@@ -42,8 +42,11 @@ for i in $(seq 1 12); do
 done
 [ "${ok:-0}" = 1 ] || fail "Gateway did not report a database yet. Wait a minute and open $URL/admin"
 
+say "Setup PIN"
+PIN="$(curl -fsS -H "authorization: Bearer $ADMIN_TOKEN" "$URL/v1/admin/setup-pin" | node -pe 'JSON.parse(require("fs").readFileSync(0)).pin' 2>/dev/null || true)"
+[ -n "$PIN" ] && echo "Setup PIN for new calculators: ${PIN:0:4} ${PIN:4:4}  (also on the dashboard)"
+
 say "Done"
 echo "Dashboard:   $URL/admin"
 echo "Admin token: backend/.admin-token  (paste it on the dashboard; keep private)"
-echo "Pair a calculator: on the calculator open Settings > Pair calculator,"
-echo "then approve the code that appears on the dashboard."
+echo "New calculator: it shows Welcome -> Wi-Fi -> name -> setup PIN. That's all."

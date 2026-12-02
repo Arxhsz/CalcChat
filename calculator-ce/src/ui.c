@@ -391,12 +391,19 @@ bool ui_confirm(const char *title, const char *body)
 bool ui_prompt_text(const char *title, const char *label, char *buf,
                     uint16_t cap, bool masked)
 {
+    return ui_prompt_text_ex(title, label, buf, cap, masked, INPUT_LOWER);
+}
+
+bool ui_prompt_text_ex(const char *title, const char *label, char *buf,
+                       uint16_t cap, bool masked, uint8_t mode)
+{
     textfield_t tf;
     bool show = !masked;
 
     tf_init(&tf, buf, cap);
     tf_set(&tf, buf);
     tf.masked = masked;
+    tf.mode = mode;
 
     for (;;) {
         ui_begin_frame();

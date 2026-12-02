@@ -341,3 +341,76 @@ describe('pairing website and GitHub releases', () => {
     assert.ok(calls.every((u) => u.startsWith('https://api.github.com/') || u.startsWith('https://dl.test/')));
   });
 });
+
+describe('self-registration with name + setup PIN', () => {
+  async function pin(env) {
+    return (await jsonOf(call(env, '/v1/admin/setup-pin', { token: ADMIN }))).body.pin;
+  }
+  const reg = (env, body, ip = '1.2.3.4') => {
+    const req = new Request('https://gw.test/v1/pair/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-connecting-ip': ip },
+      body: JSON.stringify(body),
+    });
+    return handle(req, env, {}).then(async (res) => ({ status: res.status, body: JSON.parse((await res.text()).trim()) }));
+  };
+
+  it('registers with the right PIN and the token works', async () => {
+    resetLimits();
+    const env = makeEnv();
+    const p = await pin(env);
+    assert.match(p, /^\d{8}$/);
+    const r = await reg(env, { device_id: DEV_A, name: 'Kitchen CE', pin: p, model: 'esp32-s3', firmware: '0.2.2' });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.name, 'Kitchen CE');
+    assert.equal((await jsonOf(call(env, '/v1/models', { token: r.body.token }))).status, 200);
+    const ov = await jsonOf(call(env, '/v1/admin/overview', { token: ADMIN }));
+    assert.equal(ov.body.devices[0].name, 'Kitchen CE');
+    // The PIN is never stored next to a plaintext token.
+    const row = env.DB.db.prepare('SELECT token_once FROM devices').get();
+    assert.equal(row.token_once, null);
+  });
+
+  it('locks an address after 5 wrong PINs, even for the right one', async () => {
+    resetLimits();
+    const env = makeEnv();
+    const p = await pin(env);
+    for (let i = 0; i < 5; i++) {
+      const r = await reg(env, { device_id: DEV_A, name: 'x', pin: '00000000' });
+      assert.equal(r.status, 401);
+    }
+    const locked = await reg(env, { device_id: DEV_A, name: 'x', pin: p });
+    assert.equal(locked.status, 429);
+    // Another address is unaffected.
+    assert.equal((await reg(env, { device_id: DEV_B, name: 'y', pin: p }, '5.6.7.8')).status, 200);
+  });
+
+  it('locks everyone after 30 wrong PINs in an hour', async () => {
+    resetLimits();
+    const env = makeEnv();
+    const p = await pin(env);
+    for (let i = 0; i < 30; i++) await reg(env, { device_id: DEV_A, name: 'x', pin: '11111111' }, `10.0.${i}.1`);
+    assert.equal((await reg(env, { device_id: DEV_B, name: 'y', pin: p }, '9.9.9.9')).status, 429);
+  });
+
+  it('caps the number of calculators and lets the owner change the PIN', async () => {
+    resetLimits();
+    const env = makeEnv({ MAX_DEVICES: '1' });
+    const p = await pin(env);
+    assert.equal((await reg(env, { device_id: DEV_A, name: 'a', pin: p })).status, 200);
+    assert.equal((await reg(env, { device_id: DEV_A, name: 'a again', pin: p })).status, 200); // re-setup
+    assert.equal((await reg(env, { device_id: DEV_B, name: 'b', pin: p }, '2.2.2.2')).status, 429);
+    const np = (await jsonOf(call(env, '/v1/admin/setup-pin', { method: 'POST', token: ADMIN }))).body.pin;
+    assert.notEqual(np, p);
+    assert.equal((await reg(env, { device_id: DEV_A, name: 'a', pin: p }, '3.3.3.3')).status, 401);
+    assert.equal((await jsonOf(call(env, '/v1/admin/setup-pin', { token: 'nope-nope-nope-nope' }))).status, 401);
+  });
+
+  it('needs a name and a valid device id', async () => {
+    resetLimits();
+    const env = makeEnv();
+    const p = await pin(env);
+    assert.equal((await reg(env, { device_id: DEV_A, name: '', pin: p })).status, 400);
+    assert.equal((await reg(env, { device_id: 'zz', name: 'a', pin: p })).status, 400);
+  });
+});

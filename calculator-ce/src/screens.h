@@ -11,7 +11,10 @@ void scr_history(void);
 void scr_networks(void);
 void scr_settings(void);
 void scr_info(void);
-void scr_pair(void);
+bool scr_setup(bool first_run);   /* welcome -> Wi-Fi -> name -> PIN */
+bool net_setup_wifi(void);
+bool pair_register(const char *name, const char *pin, char *msg, uint16_t cap);
+bool pair_is_done(void);
 void scr_update(void);
 void scr_bridge(void);
 bool scr_factory_reset(void);  /* true = everything erased; app should exit */

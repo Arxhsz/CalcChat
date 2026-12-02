@@ -43,6 +43,7 @@ void loop();
 
 // Pairing: get a code, show it, wait for approval on the dashboard.
 void pairStart();
+void pairRegister(const String &name, const String &pin);  // setup PIN path
 void pairCancel();
 void pairForget();                // delete the token (unpair locally)
 uint8_t pairState();              // CC_PAIR_*

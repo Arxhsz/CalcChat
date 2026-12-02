@@ -89,6 +89,16 @@ tr:last-child td { border-bottom: none; }
       </div>
     </header>
 
+    <section>
+      <h2>Setup PIN</h2>
+      <div class="row">
+        <span class="code" id="pin" aria-live="polite">••••••••</span>
+        <button id="pinShow">Show</button>
+        <button id="pinNew" class="danger">New PIN</button>
+      </div>
+      <p class="small muted">New calculators ask for this during setup (Welcome → Wi-Fi → name → PIN). Five wrong tries lock a network for an hour. A new PIN doesn't affect calculators that are already set up.</p>
+    </section>
+
     <div id="pending"></div>
 
     <div class="kpis" id="kpis"></div>
@@ -319,6 +329,25 @@ tr:last-child td { border-bottom: none; }
     start();
   });
   $('refresh').addEventListener('click', load);
+  $('pinShow').addEventListener('click', async () => {
+    try {
+      const shown = $('pin').dataset.shown === '1';
+      if (shown) { $('pin').textContent = '••••••••'; $('pin').dataset.shown = ''; $('pinShow').textContent = 'Show'; return; }
+      const r = await api('/v1/admin/setup-pin');
+      $('pin').textContent = r.pin.replace(/(\d{4})(\d{4})/, '$1 $2');
+      $('pin').dataset.shown = '1';
+      $('pinShow').textContent = 'Hide';
+    } catch (e) { if (e.message !== 'auth') alert(e.message); }
+  });
+  $('pinNew').addEventListener('click', async () => {
+    if (!confirm('Make a new setup PIN? The old one stops working for new calculators.')) return;
+    try {
+      const r = await api('/v1/admin/setup-pin', { method: 'POST', body: '{}' });
+      $('pin').textContent = r.pin.replace(/(\d{4})(\d{4})/, '$1 $2');
+      $('pin').dataset.shown = '1';
+      $('pinShow').textContent = 'Hide';
+    } catch (e) { if (e.message !== 'auth') alert(e.message); }
+  });
   $('logout').addEventListener('click', () => lock());
 
   async function start() {

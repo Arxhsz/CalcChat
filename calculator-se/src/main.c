@@ -20,8 +20,11 @@ int main(void)
     tl_release();
     memset(&g_link, 0, sizeof g_link);
 
-    if (scr_startup())
+    if (scr_startup()) {
+        if (scr_needs_setup())
+            scr_setup(true);
         scr_menu();
+    }
 
     /* Let the ESP32 go back to sleep. */
     if (g_link.up) {

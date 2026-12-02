@@ -12,7 +12,8 @@ void scr_history(void);
 void scr_networks(void);
 void scr_settings(void);
 void scr_info(void);
-void scr_pair(void);
+bool scr_setup(bool first_run);
+bool scr_needs_setup(void);
 void scr_update(void);
 bool scr_factory_reset(void);
 #endif

@@ -387,6 +387,17 @@ static void handle(uint8_t type, const uint8_t *pl, uint16_t len,
             pair_state = CC_PAIR_NONE;
         } else if (action == CC_PAIR_ACT_FORGET) {
             pair_state = CC_PAIR_NONE;
+        } else if (action == CC_PAIR_ACT_REGISTER) {
+            char name[CC_MAX_TITLE + 1], pin[16];
+            pr_lstr(&r, name, sizeof name);
+            pr_lstr(&r, pin, sizeof pin);
+            if (wifi_state != CC_WIFI_CONNECTED) {
+                err(w, CC_ERR_NO_WIFI, "Connect to Wi-Fi first.", rtype);
+                break;
+            }
+            /* Demo: any 8-digit PIN works except 00000000. */
+            pair_state = strlen(pin) == 8 && strcmp(pin, "00000000") ?
+                         CC_PAIR_PAIRED : CC_PAIR_FAILED;
         } else if (pair_state == CC_PAIR_WAITING && ++pair_polls >= 6) {
             pair_state = CC_PAIR_PAIRED;     /* "approved" after ~6 s */
         }
@@ -394,7 +405,8 @@ static void handle(uint8_t type, const uint8_t *pl, uint16_t len,
         pw_str(w, pair_state == CC_PAIR_WAITING ? "D3M-0K7" : "");
         pw_str(w, pair_state == CC_PAIR_PAIRED ? "Demo CE" : "");
         pw_str(w, pair_state == CC_PAIR_WAITING ? "Approve this code on the dashboard." :
-                  pair_state == CC_PAIR_PAIRED ? "Paired." : "");
+                  pair_state == CC_PAIR_PAIRED ? "Paired." :
+                  pair_state == CC_PAIR_FAILED ? "Wrong setup PIN. 4 tries left this hour." : "");
         break;
     }
 
