@@ -1,0 +1,26 @@
+# CalcChat owner dashboard — a separate Worker, only for the server owner.
+#
+# Protect it with Cloudflare Access (you log in with Cloudflare):
+#   Workers & Pages > calcchat-admin > Settings > Domains & Routes >
+#   workers.dev > "Cloudflare Access" (Enable). Then put the team name and
+#   the Access application's AUD tag here as secrets:
+#     npx wrangler secret put ACCESS_TEAM  -c wrangler.admin.toml
+#     npx wrangler secret put ACCESS_AUD   -c wrangler.admin.toml
+#     npx wrangler secret put ADMIN_EMAILS -c wrangler.admin.toml  (your email)
+#     npx wrangler secret put ADMIN_TOKEN  -c wrangler.admin.toml  (= backend/.admin-token)
+# Until ACCESS_TEAM and ACCESS_AUD are set, it refuses every request.
+name = "calcchat-admin"
+main = "src/admin-worker.js"
+compatibility_date = "2025-09-01"
+workers_dev = true
+
+[assets]
+directory = "./admin-public"
+binding = "ASSETS"
+run_worker_first = true
+html_handling = "none"
+
+# The gateway's admin API, without going over the internet.
+[[services]]
+binding = "GATEWAY"
+service = "calcchat-gateway"

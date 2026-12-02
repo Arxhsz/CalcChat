@@ -7,15 +7,45 @@
 
 #include "config.h"
 
+#ifndef CC_ENROLL_KEY
+#define CC_ENROLL_KEY ""
+#endif
+
 namespace {
 Preferences prefs;
+String enroll;              // cached; never logged
+
+bool validKey(const String &k) {
+    if (k.length() != 64) return false;
+    for (char c : k)
+        if (!isxdigit((unsigned char)c)) return false;
+    return true;
+}
+
+// The key lives in its own namespace so factory reset can keep it.
+void loadEnrollKey() {
+    Preferences p;
+    p.begin("provision", false);
+    String built = CC_ENROLL_KEY;
+    String stored = p.getString("enroll", "");
+    if (validKey(built) && built != stored) {
+        p.putString("enroll", built);
+        stored = built;
+    }
+    p.end();
+    enroll = validKey(stored) ? stored : String();
+}
 }
 
 namespace Settings {
 
 void begin() {
     prefs.begin("calcchat", false);
+    loadEnrollKey();
 }
+
+String enrollKey() { return enroll; }
+bool hasEnrollKey() { return enroll.length() == 64; }
 
 String gatewayUrl() {
     String u = prefs.getString("gw_url", "");
@@ -49,6 +79,14 @@ uint8_t sleepMinutes() {
 }
 void setSleepMinutes(uint8_t m) { prefs.putUChar("sleep_min", m ? m : SLEEP_DEFAULT_MIN); }
 
+String calcApp() { return prefs.getString("calc_app", ""); }
+void setCalcApp(const String &a) {
+    if (prefs.getString("calc_app", "") != a) prefs.putString("calc_app", a);
+}
+
+String fwSkip() { return prefs.getString("fw_skip", ""); }
+void setFwSkip(const String &v) { prefs.putString("fw_skip", v); }
+
 bool streaming() { return prefs.getBool("stream", true); }
 void setStreaming(bool on) { prefs.putBool("stream", on); }
 
@@ -61,10 +99,17 @@ uint16_t allocChatId(uint16_t atLeast) {
 }
 
 void factoryReset() {
+    String keep = enroll;
     prefs.end();
     nvs_flash_erase();
     nvs_flash_init();
     prefs.begin("calcchat", false);
+    if (validKey(keep)) {
+        Preferences p;
+        p.begin("provision", false);
+        p.putString("enroll", keep);
+        p.end();
+    }
 }
 
 } // namespace Settings

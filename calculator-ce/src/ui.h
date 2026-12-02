@@ -46,6 +46,7 @@ void ui_header(const char *title);
 void ui_softkeys(const char *f1, const char *f2, const char *f3,
                  const char *f4, const char *f5);
 
+void ui_text_scale(uint8_t s);   /* use instead of gfx_SetTextScale */
 void ui_text(int x, int y, const char *s, uint8_t color);
 void ui_text_n(int x, int y, const char *s, uint16_t n, uint8_t color);
 void ui_text_center(int y, const char *s, uint8_t color);
@@ -74,6 +75,9 @@ uint8_t ui_wait_key(void);
 /* Modal dialogs drawn over the current frame. */
 void ui_message(const char *title, const char *body);
 bool ui_confirm(const char *title, const char *body);
+bool ui_confirm_ex(const char *title, const char *body, const char *keys);
+enum { UI_NO = 0, UI_YES = 1, UI_THIRD = 2 };
+uint8_t ui_ask3(const char *title, const char *body, const char *keys, bool del_key);
 /* Shown immediately during a blocking operation. */
 void ui_busy(const char *msg);
 /* Full-screen text entry. Returns false if cancelled. */

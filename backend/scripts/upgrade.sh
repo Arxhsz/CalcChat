@@ -28,10 +28,12 @@ echo "Tests passed."
 ensure_database
 say "Dashboard admin token"
 ensure_admin_token
+ensure_enroll_key
 
 say "Deploying"
 npx wrangler deploy --env="" 2>&1 | tail -n 12
 put_admin_secret
+put_enroll_secret
 
 URL="$(sed -n 's/^GATEWAY_URL=//p' .gateway-url 2>/dev/null || true)"
 [ -n "$URL" ] || fail "backend/.gateway-url missing; run setup.sh instead."
@@ -47,6 +49,6 @@ PIN="$(curl -fsS -H "authorization: Bearer $ADMIN_TOKEN" "$URL/v1/admin/setup-pi
 [ -n "$PIN" ] && echo "Setup PIN for new calculators: ${PIN:0:4} ${PIN:4:4}  (also on the dashboard)"
 
 say "Done"
-echo "Dashboard:   $URL/admin"
+echo "Dashboard:   the calcchat-admin Worker (npx wrangler deploy -c wrangler.admin.toml; Cloudflare Access)"
 echo "Admin token: backend/.admin-token  (paste it on the dashboard; keep private)"
-echo "New calculator: it shows Welcome -> Wi-Fi -> name -> setup PIN. That's all."
+echo "New calculator: Welcome -> Wi-Fi -> name, all on the calculator (setup PIN only for an ESP32 without the key)."

@@ -33,10 +33,27 @@ void setSleepMinutes(uint8_t m);
 bool streaming();
 void setStreaming(bool on);
 
+// The calculator app last seen in HELLO, e.g. "CE 0.2.2" (for System Info
+// and the Mac app's update check).
+String calcApp();
+void setCalcApp(const String &app);
+
+// Firmware version the user chose to skip ("" = none).
+String fwSkip();
+void setFwSkip(const String &version);
+
 // Allocates the next chat id (persisted). Never returns 0.
 uint16_t allocChatId(uint16_t atLeast);
 
-// Erase all settings and Wi-Fi profiles.
+// Gateway enrollment key (64 hex) that lets this ESP32 register with just a
+// name. Copied from the build (CC_ENROLL_KEY, own builds only) into its own
+// NVS namespace on boot, and kept through factory reset and OTA updates to
+// public images. Empty if this board was never flashed with an own build.
+String enrollKey();
+bool hasEnrollKey();
+
+// Erase all settings, Wi-Fi profiles, pairing and chats (keeps the
+// enrollment key, which belongs to the hardware, not the user).
 void factoryReset();
 
 } // namespace Settings

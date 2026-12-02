@@ -1,4 +1,4 @@
-// Pairing, multi-device auth, usage accounting, admin API and firmware.
+// Self-registration, multi-device auth, usage accounting, admin API and firmware.
 import assert from 'node:assert/strict';
 import { beforeEach, describe, it } from 'node:test';
 
@@ -10,6 +10,7 @@ import { FakeD1 } from './helpers/d1.js';
 const ADMIN = 'admin-token-0123456789abcdefghijklmnop';
 const DEV_A = 'a'.repeat(32);
 const DEV_B = 'b'.repeat(32);
+const ENROLL = '5e'.repeat(32);
 
 function makeEnv(extra = {}) {
   return {
@@ -21,6 +22,7 @@ function makeEnv(extra = {}) {
     DEFAULT_MODEL: 'mock',
     RATE_PER_MIN: '100',
     FREE_LIMITS: '{"workers_requests_per_day": 100000}',
+    ENROLL_KEY: ENROLL,
     ...extra,
   };
 }
@@ -45,30 +47,18 @@ async function jsonOf(p) {
   return { status: res.status, body: text ? JSON.parse(text.trim().split('\n').pop()) : null, text };
 }
 
+// Register a calculator the normal way: name + the ESP32's enrollment key.
 async function pair(env, id, name) {
-  const start = await jsonOf(call(env, '/v1/pair/start', {
-    method: 'POST', body: { device_id: id, model: 'esp32-s3', firmware: '0.2.0' },
+  const r = await jsonOf(call(env, '/v1/pair/register', {
+    method: 'POST', body: { device_id: id, name, key: ENROLL, model: 'esp32-s3', firmware: '0.2.2' },
   }));
-  assert.equal(start.status, 200, start.text);
-  assert.match(start.body.code, /^[A-Z2-9]{3}-[A-Z2-9]{3}$/);
-  const poll = (s = start.body.poll_secret) => jsonOf(call(env, '/v1/pair/poll', {
-    method: 'POST', body: { device_id: id, poll_secret: s },
-  }));
-  assert.equal((await poll()).body.status, 'pending');
-  const ok = await jsonOf(call(env, `/v1/admin/devices/${id}/approve`, {
-    method: 'POST', token: ADMIN, body: { name },
-  }));
-  assert.equal(ok.status, 200, ok.text);
-  const got = await poll();
-  assert.equal(got.body.status, 'approved');
-  assert.equal(got.body.name, name);
-  assert.equal(got.body.token.length, 64);
-  // Collected once: the token is not handed out again.
-  assert.equal((await poll()).status, 404);
-  return got.body.token;
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.body.name, name);
+  assert.equal(r.body.token.length, 64);
+  return r.body.token;
 }
 
-describe('pairing and multiple calculators', () => {
+describe('registration and multiple calculators', () => {
   beforeEach(() => resetLimits());
 
   it('pairs a device, which can then chat; usage is counted per device', async () => {
@@ -104,40 +94,12 @@ describe('pairing and multiple calculators', () => {
     assert.equal(row.token_hash.length, 64);
   });
 
-  it('rejects a wrong poll secret and unknown devices', async () => {
+  it('revoke stops a registered device; the old code-approval endpoints are gone', async () => {
     const env = makeEnv();
-    await jsonOf(call(env, '/v1/pair/start', { method: 'POST', body: { device_id: DEV_A } }));
-    const bad = await jsonOf(call(env, '/v1/pair/poll', {
-      method: 'POST', body: { device_id: DEV_A, poll_secret: 'f'.repeat(64) },
-    }));
-    assert.equal(bad.status, 404);
-    const badId = await jsonOf(call(env, '/v1/pair/start', { method: 'POST', body: { device_id: 'nope' } }));
-    assert.equal(badId.status, 400);
-  });
-
-  it('expires codes and refuses approval after expiry', async () => {
-    const env = makeEnv();
-    const t0 = Date.now();
-    const s = await jsonOf(call(env, '/v1/pair/start', { method: 'POST', body: { device_id: DEV_A }, now: t0 }));
-    const later = t0 + 11 * 60000;
-    const p = await jsonOf(call(env, '/v1/pair/poll', {
-      method: 'POST', body: { device_id: DEV_A, poll_secret: s.body.poll_secret }, now: later,
-    }));
-    assert.equal(p.body.status, 'expired');
-    const a = await jsonOf(call(env, `/v1/admin/devices/${DEV_A}/approve`, {
-      method: 'POST', token: ADMIN, body: { name: 'x' }, now: later,
-    }));
-    assert.equal(a.status, 404);
-  });
-
-  it('deny tells the device; revoke stops a paired device', async () => {
-    const env = makeEnv();
-    const s = await jsonOf(call(env, '/v1/pair/start', { method: 'POST', body: { device_id: DEV_B } }));
-    await jsonOf(call(env, `/v1/admin/devices/${DEV_B}/deny`, { method: 'POST', token: ADMIN }));
-    const p = await jsonOf(call(env, '/v1/pair/poll', {
-      method: 'POST', body: { device_id: DEV_B, poll_secret: s.body.poll_secret },
-    }));
-    assert.equal(p.body.status, 'denied');
+    for (const p of ['/v1/pair/start', '/v1/pair/poll']) {
+      assert.equal((await jsonOf(call(env, p, { method: 'POST', body: { device_id: DEV_B } }))).status, 404);
+    }
+    assert.equal((await jsonOf(call(env, '/v1/admin/pair', { method: 'POST', token: ADMIN, body: { code: 'AAA-AAA' } }))).status, 404);
 
     const tok = await pair(env, DEV_A, 'a');
     assert.equal((await jsonOf(call(env, '/v1/models', { token: tok }))).status, 200);
@@ -145,7 +107,7 @@ describe('pairing and multiple calculators', () => {
     assert.equal((await jsonOf(call(env, '/v1/models', { token: tok }))).status, 401);
   });
 
-  it('re-pairing replaces the old token', async () => {
+  it('setting up again replaces the old token', async () => {
     const env = makeEnv();
     const t1 = await pair(env, DEV_A, 'a');
     const t2 = await pair(env, DEV_A, 'a2');
@@ -174,7 +136,7 @@ describe('pairing and multiple calculators', () => {
     assert.equal((await jsonOf(call(weak, '/v1/admin/overview', { token: 'short' }))).status, 401);
   });
 
-  it('static DEVICE_TOKENS still work alongside paired devices', async () => {
+  it('static DEVICE_TOKENS still work alongside registered devices', async () => {
     const env = makeEnv({ DEVICE_TOKENS: 'bench:bench-token-0123456789' });
     const r = await jsonOf(call(env, '/v1/chat', {
       method: 'POST', token: 'bench-token-0123456789',
@@ -277,34 +239,18 @@ describe('firmware', () => {
   });
 });
 
-describe('pairing website and GitHub releases', () => {
-  it('approves by code, with CORS only for allowed origins', async () => {
-    resetLimits();
+describe('CORS and GitHub releases', () => {
+  it('answers CORS preflight only for allowed origins', async () => {
     const env = makeEnv({ ALLOWED_ORIGINS: 'https://arxhsz.github.io' });
-    const s = await jsonOf(call(env, '/v1/pair/start', { method: 'POST', body: { device_id: DEV_A } }));
-    const code = s.body.code.toLowerCase().replace('-', ' ');
-
-    const pre = await handle(new Request('https://gw.test/v1/admin/pair', {
+    const pre = await handle(new Request('https://gw.test/v1/admin/overview', {
       method: 'OPTIONS', headers: { origin: 'https://arxhsz.github.io' },
     }), env, {});
     assert.equal(pre.status, 204);
     assert.equal(pre.headers.get('access-control-allow-origin'), 'https://arxhsz.github.io');
-    const evil = await handle(new Request('https://gw.test/v1/admin/pair', {
+    const evil = await handle(new Request('https://gw.test/v1/admin/overview', {
       method: 'OPTIONS', headers: { origin: 'https://evil.example' },
     }), env, {});
     assert.equal(evil.headers.get('access-control-allow-origin'), null);
-
-    const noAuth = await jsonOf(call(env, '/v1/admin/pair', { method: 'POST', body: { code } }));
-    assert.equal(noAuth.status, 401);
-    const wrong = await jsonOf(call(env, '/v1/admin/pair', { method: 'POST', token: ADMIN, body: { code: 'AAA-AAA' } }));
-    assert.equal(wrong.status, 404);
-    const ok = await jsonOf(call(env, '/v1/admin/pair', { method: 'POST', token: ADMIN, body: { code, name: 'Web CE' } }));
-    assert.equal(ok.status, 200, ok.text);
-    const p = await jsonOf(call(env, '/v1/pair/poll', {
-      method: 'POST', body: { device_id: DEV_A, poll_secret: s.body.poll_secret },
-    }));
-    assert.equal(p.body.status, 'approved');
-    assert.equal(p.body.name, 'Web CE');
   });
 
   it('serves firmware from the latest GitHub release', async () => {
@@ -342,7 +288,7 @@ describe('pairing website and GitHub releases', () => {
   });
 });
 
-describe('self-registration with name + setup PIN', () => {
+describe('self-registration: name + enrollment key, or setup PIN', () => {
   async function pin(env) {
     return (await jsonOf(call(env, '/v1/admin/setup-pin', { token: ADMIN }))).body.pin;
   }
@@ -412,5 +358,83 @@ describe('self-registration with name + setup PIN', () => {
     const p = await pin(env);
     assert.equal((await reg(env, { device_id: DEV_A, name: '', pin: p })).status, 400);
     assert.equal((await reg(env, { device_id: 'zz', name: 'a', pin: p })).status, 400);
+  });
+
+  it('registers with just a name when the ESP32 has the enrollment key', async () => {
+    resetLimits();
+    const KEY = 'ab'.repeat(32);
+    const env = makeEnv({ ENROLL_KEY: KEY });
+    const r = await reg(env, { device_id: DEV_A, name: 'Auto CE', key: KEY });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.name, 'Auto CE');
+    assert.equal((await jsonOf(call(env, '/v1/models', { token: r.body.token }))).status, 200);
+  });
+
+  it('refuses a wrong or missing key and counts it like a wrong PIN', async () => {
+    resetLimits();
+    const KEY = 'cd'.repeat(32);
+    const env = makeEnv({ ENROLL_KEY: KEY });
+    assert.equal((await reg(env, { device_id: DEV_A, name: 'x' })).status, 401);          // no key, no PIN
+    for (let i = 0; i < 5; i++) {
+      const r = await reg(env, { device_id: DEV_A, name: 'x', key: 'ef'.repeat(32) });
+      assert.equal(r.status, 401);
+      assert.match(JSON.stringify(r.body), /server key/);
+    }
+    assert.equal((await reg(env, { device_id: DEV_A, name: 'x', key: KEY })).status, 429); // locked out
+    // A server without ENROLL_KEY never accepts a key.
+    resetLimits();
+    const bare = makeEnv({ ENROLL_KEY: '' });
+    assert.equal((await reg(bare, { device_id: DEV_A, name: 'x', key: '' + KEY })).status, 401);
+  });
+
+  it('names are unique (ignoring case), at setup and on rename', async () => {
+    resetLimits();
+    const env = makeEnv();
+    assert.equal((await reg(env, { device_id: DEV_A, name: 'Desk CE', key: ENROLL })).status, 200);
+    const dup = await reg(env, { device_id: DEV_B, name: 'desk ce', key: ENROLL }, '2.2.2.2');
+    assert.equal(dup.status, 409);
+    assert.equal(dup.body.code, 'name_taken');
+    assert.equal((await reg(env, { device_id: DEV_B, name: 'Desk SE', key: ENROLL }, '2.2.2.2')).status, 200);
+    // The same calculator may keep its own name when it sets up again.
+    assert.equal((await reg(env, { device_id: DEV_A, name: 'DESK CE', key: ENROLL })).status, 200);
+    const ren = await jsonOf(call(env, `/v1/admin/devices/${DEV_B}/rename`, { method: 'POST', token: ADMIN, body: { name: 'Desk CE' } }));
+    assert.equal(ren.status, 409);
+  });
+});
+
+describe('kick and block', () => {
+  const reg = (env, body, ip = '1.2.3.4') => jsonOf(call(env, '/v1/pair/register', { method: 'POST', body }));
+  const chat = (env, tok) => jsonOf(call(env, '/v1/chat', {
+    method: 'POST', token: tok, body: { messages: [{ role: 'user', content: 'hi' }] },
+  }));
+  const act = (env, id, a) => jsonOf(call(env, `/v1/admin/devices/${id}/${a}`, { method: 'POST', token: ADMIN }));
+
+  it('a kicked calculator is told so, and can rejoin', async () => {
+    resetLimits();
+    const env = makeEnv();
+    const tok = await pair(env, DEV_A, 'Kicked CE');
+    assert.equal((await act(env, DEV_A, 'kick')).status, 200);
+    const r = await chat(env, tok);
+    assert.equal(r.status, 401);
+    assert.equal(r.body.code, 'removed');
+    const back = await reg(env, { device_id: DEV_A, name: 'Kicked CE', key: ENROLL });
+    assert.equal(back.status, 200);
+    assert.equal((await chat(env, back.body.token)).status, 200);
+    assert.equal((await chat(env, tok)).status, 401);          // the old token stays dead
+  });
+
+  it('a blocked calculator cannot rejoin until unblocked; its name stays reserved', async () => {
+    resetLimits();
+    const env = makeEnv();
+    const tok = await pair(env, DEV_A, 'Bad CE');
+    await act(env, DEV_A, 'block');
+    const r = await chat(env, tok);
+    assert.equal(r.status, 403);
+    assert.equal(r.body.code, 'blocked');
+    const again = await reg(env, { device_id: DEV_A, name: 'Bad CE', key: ENROLL });
+    assert.equal(again.status, 403);
+    assert.equal((await reg(env, { device_id: DEV_B, name: 'bad ce', key: ENROLL })).status, 409);
+    await act(env, DEV_A, 'unblock');
+    assert.equal((await reg(env, { device_id: DEV_A, name: 'Bad CE', key: ENROLL })).status, 200);
   });
 });

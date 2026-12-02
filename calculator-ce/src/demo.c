@@ -395,8 +395,9 @@ static void handle(uint8_t type, const uint8_t *pl, uint16_t len,
                 err(w, CC_ERR_NO_WIFI, "Connect to Wi-Fi first.", rtype);
                 break;
             }
-            /* Demo: any 8-digit PIN works except 00000000. */
-            pair_state = strlen(pin) == 8 && strcmp(pin, "00000000") ?
+            /* Demo: the demo ESP32 "has the enrollment key", so an empty PIN
+             * works; so does any 8-digit PIN except 00000000. */
+            pair_state = !pin[0] || (strlen(pin) == 8 && strcmp(pin, "00000000")) ?
                          CC_PAIR_PAIRED : CC_PAIR_FAILED;
         } else if (pair_state == CC_PAIR_WAITING && ++pair_polls >= 6) {
             pair_state = CC_PAIR_PAIRED;     /* "approved" after ~6 s */
@@ -407,6 +408,7 @@ static void handle(uint8_t type, const uint8_t *pl, uint16_t len,
         pw_str(w, pair_state == CC_PAIR_WAITING ? "Approve this code on the dashboard." :
                   pair_state == CC_PAIR_PAIRED ? "Paired." :
                   pair_state == CC_PAIR_FAILED ? "Wrong setup PIN. 4 tries left this hour." : "");
+        pw_u8(w, CC_PAIR_FLAG_KEY);
         break;
     }
 

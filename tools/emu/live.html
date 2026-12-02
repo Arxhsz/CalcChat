@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CalcChat Emulator</title>
+<style>
+:root {
+  --bg: #0f1115; --panel: #171a21; --panel2: #1e222b; --line: #2a2f3a;
+  --text: #e7e9ee; --muted: #8b93a3; --accent: #5fd3a5; --warn: #f2b44c; --err: #f26b6b;
+  --key: #2b2f38; --key-text: #f1f2f5; --key-blue: #3a6fb0; --key-green: #3f8f5e; --key-dark: #1c1f26;
+  --body: #22262e;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #f3f4f7; --panel: #ffffff; --panel2: #f6f7f9; --line: #e1e4ea;
+    --text: #1d2129; --muted: #667085; --accent: #138a5c; --warn: #b7791f; --err: #c53030;
+    --body: #2a2e36;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
+.wrap { display: grid; grid-template-columns: minmax(360px, 460px) 1fr; gap: 20px; padding: 20px; max-width: 1280px; margin: 0 auto; }
+@media (max-width: 900px) { .wrap { grid-template-columns: 1fr; padding: 16px; } }
+h1 { font-size: 18px; margin: 0; }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+.calc { background: var(--body); border-radius: 22px; padding: 18px 18px 22px; box-shadow: 0 10px 30px rgba(0,0,0,.25); }
+.calc .brand { color: #cfd3da; font-weight: 700; font-size: 13px; letter-spacing: .04em; margin: 0 4px 10px; display: flex; justify-content: space-between; }
+.calc .brand span { color: var(--accent); }
+.screen { background: #000; border-radius: 8px; padding: 8px; border: 3px solid #111; }
+.screen img { display: block; width: 100%; aspect-ratio: 4 / 3; image-rendering: pixelated; background: #111; }
+.screen.se img { aspect-ratio: 3 / 2; }
+button.act.on { border-color: var(--accent); color: var(--accent); }
+.status { color: #aab0bb; font-size: 12px; margin: 8px 4px 12px; min-height: 18px; }
+.keys { display: grid; grid-template-columns: repeat(5, 1fr); gap: 7px; }
+.key { position: relative; border: 0; border-radius: 9px; padding: 14px 0 7px; font: 600 12px/1 inherit;
+  background: var(--key); color: var(--key-text); cursor: pointer; box-shadow: 0 2px 0 rgba(0,0,0,.4); }
+.key:active, .key.down { transform: translateY(1px); box-shadow: none; filter: brightness(1.25); }
+.key .alt { position: absolute; top: 3px; right: 6px; font-size: 9px; color: #9be3c4; font-weight: 500; }
+.key.fn { background: #e8e9ec; color: #222; padding: 9px 0; }
+.key.blue { background: var(--key-blue); }
+.key.green { background: var(--key-green); }
+.key.num { background: #eceef2; color: #1b1e24; }
+.key.num .alt { color: #2f7f5c; }
+.key.wide { grid-column: span 1; }
+.pad { display: grid; grid-template-columns: 1fr 1fr 1fr; grid-template-rows: 1fr 1fr 1fr; gap: 4px; grid-column: 4 / span 2; grid-row: span 2; }
+.pad .key { padding: 8px 0; }
+.btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+button.act { border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 7px 12px; border-radius: 8px; cursor: pointer; font: inherit; }
+button.act.primary { background: var(--accent); color: #062018; border-color: transparent; font-weight: 600; }
+button.act:hover { filter: brightness(1.1); }
+.hint { color: var(--muted); font-size: 12px; margin-top: 10px; }
+.paste { margin-top: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px; }
+.paste textarea { width: 100%; resize: vertical; background: var(--panel2); color: var(--text); border: 1px solid var(--line);
+  border-radius: 8px; padding: 8px; font: 13px/1.4 ui-monospace, Menlo, monospace; }
+.paste-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
+.paste-row #pasteMsg { flex: 1; font-size: 12px; }
+select { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; font: inherit; }
+kbd { background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font-size: 11px; }
+.side { display: grid; gap: 14px; align-content: start; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+.kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+@media (max-width: 600px) { .kpis { grid-template-columns: repeat(2, 1fr); } }
+.kpi { background: var(--panel2); border-radius: 10px; padding: 10px 12px; }
+.kpi b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
+.kpi span { color: var(--muted); font-size: 12px; }
+.row { display: flex; justify-content: space-between; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+.row:last-child { border-bottom: 0; }
+.row .v { font-variant-numeric: tabular-nums; text-align: right; }
+.ok { color: var(--accent); } .warn { color: var(--warn); } .bad { color: var(--err); } .muted { color: var(--muted); }
+.bar { height: 6px; background: var(--panel2); border-radius: 3px; overflow: hidden; margin-top: 4px; }
+.bar i { display: block; height: 100%; background: var(--accent); }
+.log { font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--panel2); border-radius: 8px;
+  padding: 10px; height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+td, th { padding: 5px 4px; border-bottom: 1px solid var(--line); text-align: left; }
+th { color: var(--muted); font-weight: 500; }
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+.pin { font: 600 18px ui-monospace, Menlo, monospace; letter-spacing: .12em; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 700px) { .two { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div>
+    <div class="calc">
+      <div class="brand"><div><span id="modelName">TI-84 Plus CE</span> <span>· CalcChat</span></div><div id="fps"></div></div>
+      <div class="screen"><img id="screen" alt="Emulated calculator screen"></div>
+      <div class="status" id="status">Starting…</div>
+      <div class="keys" id="keys"></div>
+    </div>
+    <div class="btns">
+      <button class="act primary" id="launch">Run CalcChat</button>
+      <button class="act" id="modelCE" title="TI-84 Plus CE (color, UART)">CE</button>
+      <button class="act" id="modelSE" title="TI-84 Plus Silver Edition (monochrome, link port)">SE</button>
+      <button class="act" id="restart" title="Factory-new virtual ESP32 and calculator: setup starts over">Restart from setup</button>
+    </div>
+    <div class="paste">
+      <textarea id="pasteText" rows="2" placeholder="Paste or type text here, then Type it (or just press ⌘V anywhere on the page)"></textarea>
+      <div class="paste-row">
+        <label class="muted">Field is in
+          <select id="pasteMode"><option>abc</option><option>ABC</option><option>123</option></select> mode</label>
+        <span id="pasteMsg" class="muted"></span>
+        <button class="act primary" id="pasteGo">Type it</button>
+      </div>
+    </div>
+    <div class="hint">
+      Keyboard: <kbd>←↑→↓</kbd> <kbd>Enter</kbd> <kbd>Backspace</kbd> del · <kbd>Esc</kbd> clear ·
+      <kbd>F1</kbd>–<kbd>F5</kbd> the soft keys · letters and digits type (the app starts in abc mode) ·
+      <kbd>Space</kbd> = X,T,θ,n · <kbd>Tab</kbd> alpha · <kbd>?</kbd> = (−) · <kbd>⌘V</kbd> pastes
+    </div>
+  </div>
+
+  <div class="side">
+    <div class="card">
+      <h2>Server today</h2>
+      <div class="kpis" id="kpis"></div>
+    </div>
+
+    <div class="two">
+      <div class="card">
+        <h2>Virtual ESP32</h2>
+        <div id="esp"></div>
+      </div>
+      <div class="card">
+        <h2>Emulator</h2>
+        <div id="emu"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Provider limits</h2>
+      <div id="limits" class="muted">Loading…</div>
+    </div>
+
+    <div class="card">
+      <h2>Calculators on the server</h2>
+      <div id="devices" class="muted">Loading…</div>
+    </div>
+
+    <div class="card">
+      <h2>ESP32 activity</h2>
+      <div class="log" id="log"></div>
+    </div>
+
+    <div class="card">
+      <h2>Setup PIN (only for an ESP32 without the server key)</h2>
+      <div style="display:flex; gap:10px; align-items:center">
+        <span class="pin" id="pin">••••••••</span>
+        <button class="act" id="pinShow">Show</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const fmt = (n) => (n ?? 0).toLocaleString();
+
+// [label, key name, alpha letter, style]
+const LAYOUT = [
+  ['y=', 'yequ', 'F1', 'fn'], ['window', 'window', 'F2', 'fn'], ['zoom', 'zoom', 'F3', 'fn'], ['trace', 'trace', 'F4', 'fn'], ['graph', 'graph', 'F5', 'fn'],
+  ['2nd', '2nd', '', 'blue'], ['mode', 'mode', '', ''], ['del', 'del', '', ''], 'PAD',
+  ['alpha', 'alpha', '', 'green'], ['X,T,θ,n', 'xton', '␣', ''], ['stat', 'stat', '', ''],
+  ['math', 'math', 'A', ''], ['apps', 'apps', 'B', ''], ['prgm', 'prgm', 'C', ''], ['vars', 'vars', '', ''], ['clear', 'clear', '', ''],
+  ['x⁻¹', 'inv', 'D', ''], ['sin', 'sin', 'E', ''], ['cos', 'cos', 'F', ''], ['tan', 'tan', 'G', ''], ['^', 'pow', 'H', ''],
+  ['x²', 'sq', 'I', ''], [',', 'comma', 'J', ''], ['(', 'lpar', 'K', ''], [')', 'rpar', 'L', ''], ['÷', 'div', 'M', ''],
+  ['log', 'log', 'N', ''], ['7', '7', 'O', 'num'], ['8', '8', 'P', 'num'], ['9', '9', 'Q', 'num'], ['×', 'mul', 'R', ''],
+  ['ln', 'ln', 'S', ''], ['4', '4', 'T', 'num'], ['5', '5', 'U', 'num'], ['6', '6', 'V', 'num'], ['−', 'sub', 'W', ''],
+  ['sto→', 'sto', 'X', ''], ['1', '1', 'Y', 'num'], ['2', '2', 'Z', 'num'], ['3', '3', 'θ', 'num'], ['+', 'add', '"', ''],
+  ['on', 'on', '', ''], ['0', '0', '␣', 'num'], ['.', 'dot', ':', 'num'], ['(−)', 'neg', '?', 'num'], ['enter', 'enter', '', ''],
+];
+const LETTER_KEYS = ['math','apps','prgm','inv','sin','cos','tan','pow','sq','comma','lpar','rpar','div','log','7','8','9','mul','ln','4','5','6','sub','sto','1','2'];
+
+function keyButton([label, name, alt, cls]) {
+  const b = document.createElement('button');
+  b.className = `key ${cls}`;
+  b.dataset.key = name;
+  b.innerHTML = `${alt ? `<span class="alt">${esc(alt)}</span>` : ''}${esc(label)}`;
+  b.addEventListener('click', () => press(name));
+  return b;
+}
+const keys = $('keys');
+for (const k of LAYOUT) {
+  if (k === 'PAD') {
+    const pad = document.createElement('div');
+    pad.className = 'pad';
+    const cells = [null, ['▲', 'up', '', ''], null, ['◀', 'left', '', ''], null, ['▶', 'right', '', ''], null, ['▼', 'down', '', ''], null];
+    for (const c of cells) pad.appendChild(c ? keyButton(c) : document.createElement('span'));
+    keys.appendChild(pad);
+  } else keys.appendChild(keyButton(k));
+}
+
+async function post(path, body = {}) {
+  const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  return r.json();
+}
+function press(name) {
+  const el = keys.querySelector(`[data-key="${CSS.escape(name)}"]`);
+  if (el) { el.classList.add('down'); setTimeout(() => el.classList.remove('down'), 120); }
+  post('/api/key', { key: name });
+}
+
+const KEYMAP = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'enter',
+  Backspace: 'del', Delete: 'del', Escape: 'clear', F1: 'yequ', F2: 'window', F3: 'zoom', F4: 'trace', F5: 'graph',
+  ' ': 'xton', Tab: 'alpha', '?': 'neg', '+': 'add', '-': 'sub', '*': 'mul', '/': 'div', '(': 'lpar', ')': 'rpar',
+  ',': 'comma', '.': 'dot', '^': 'pow' };
+async function typeText(text) {
+  if (!text) return;
+  const r = await post('/api/paste', { text, mode: $('pasteMode').value });
+  $('pasteMsg').textContent = r.keys ? `Typing ${text.length} characters (${r.keys} key presses)…` +
+    (r.skipped ? ` ${r.skipped} character(s) the calculator can't type were skipped.` : '') : 'Nothing to type.';
+}
+$('pasteGo').onclick = () => typeText($('pasteText').value);
+// ⌘V anywhere (except in the paste box itself) types the clipboard into the calculator.
+document.addEventListener('paste', (e) => {
+  if (e.target === $('pasteText')) return;
+  e.preventDefault();
+  typeText(e.clipboardData.getData('text'));
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.target.closest && e.target.closest('textarea, select, input')) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  let k = KEYMAP[e.key];
+  if (!k && /^[0-9]$/.test(e.key)) k = e.key;
+  if (!k && /^[a-z]$/i.test(e.key)) k = LETTER_KEYS[e.key.toLowerCase().charCodeAt(0) - 97];
+  if (k) { e.preventDefault(); press(k); }
+});
+
+$('launch').onclick = () => post('/api/launch');
+for (const m of ['ce', 'se']) {
+  $('model' + m.toUpperCase()).onclick = () => {
+    if (confirm(`Switch to the ${m.toUpperCase()}? It starts factory-new, at setup.`)) post('/api/model', { model: m });
+  };
+}
+$('restart').onclick = () => { if (confirm('Restart from setup? The virtual ESP32 forgets Wi-Fi and registration.')) post('/api/restart', { fresh: true }); };
+$('pinShow').onclick = async () => {
+  if ($('pinShow').textContent === 'Hide') { $('pin').textContent = '••••••••'; $('pinShow').textContent = 'Show'; return; }
+  const r = await (await fetch('/api/pin')).json();
+  $('pin').textContent = r.pin ? `${r.pin.slice(0, 4)} ${r.pin.slice(4)}` : (r.error || 'unavailable');
+  $('pinShow').textContent = 'Hide';
+};
+
+// Screen: fetch the next frame as soon as the last one has loaded.
+const img = $('screen');
+let frameUrl = null;
+async function nextFrame() {
+  try {
+    const r = await fetch('/screen.bmp', { cache: 'no-store' });
+    const b = await r.blob();
+    if (b.size) {
+      const u = URL.createObjectURL(b);
+      img.onload = () => { if (frameUrl) URL.revokeObjectURL(frameUrl); frameUrl = u; setTimeout(nextFrame, 40); };
+      img.onerror = () => setTimeout(nextFrame, 300);
+      img.src = u;
+      return;
+    }
+  } catch {}
+  setTimeout(nextFrame, 500);
+}
+nextFrame();
+
+function rows(pairs) {
+  return pairs.map(([k, v, cls = '']) => `<div class="row"><span class="muted">${esc(k)}</span><span class="v ${cls}">${v}</span></div>`).join('');
+}
+const dur = (s) => s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
+
+async function loadState() {
+  try {
+    const d = await (await fetch('/api/state')).json();
+    const run = d.emu.status === 'running';
+    $('modelName').textContent = d.emu.model === 'se' ? 'TI-84 Plus Silver Edition' : 'TI-84 Plus CE';
+    document.querySelector('.screen').classList.toggle('se', d.emu.model === 'se');
+    for (const m of ['ce', 'se']) {
+      const b = $('model' + m.toUpperCase());
+      b.classList.toggle('on', d.emu.model === m);
+      b.disabled = !(d.emu.models || []).includes(m);
+    }
+    $('status').textContent = !run ? d.emu.status : d.emu.pasting ? `Typing (${d.emu.pasting} key presses)…` : 'Running. Click the keys, type, or paste.';
+    if (!d.emu.pasting && /^Typing/.test($('pasteMsg').textContent)) $('pasteMsg').textContent = 'Done.';
+    $('status').className = 'status ' + (d.emu.status.startsWith('error') ? 'bad' : '');
+    $('fps').textContent = run ? `${d.emu.fps} fps` : '';
+    $('emu').innerHTML = rows([
+      ['Status', esc(d.emu.status), run ? 'ok' : 'warn'],
+      ['Uptime', dur(d.emu.uptime)],
+      ['Frames', fmt(d.emu.frame)],
+      ['Keys pressed', fmt(d.emu.keys)],
+      ['Link', d.emu.model === 'se' ? 'link port (2.5 mm) ↔ virtual ESP32' : 'UART ↔ virtual ESP32'],
+    ]);
+    const e = d.esp32;
+    $('esp').innerHTML = rows([
+      ['Firmware', esc(e.firmware || '-')],
+      ['Server key', e.has_key ? 'yes: setup is Wi-Fi + name' : 'no: setup asks for the PIN', e.has_key ? 'ok' : 'warn'],
+      ['Registered', e.registered ? `as "${esc(e.name)}"` : 'not yet', e.registered ? 'ok' : 'warn'],
+      ['Wi-Fi saved', esc((e.wifi_saved || []).join(', ') || 'none')],
+      ['Chats', fmt(e.chats)],
+      ['Model', esc(e.model)],
+    ]);
+    const log = $('log');
+    const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
+    log.textContent = d.log.join('\n');
+    if (atBottom) log.scrollTop = log.scrollHeight;
+  } catch {
+    $('status').textContent = 'Lost connection to the emulator server.';
+  }
+}
+
+async function loadGateway() {
+  let g;
+  try { g = await (await fetch('/api/gateway')).json(); } catch { return; }
+  if (g.error && !g.today) {
+    $('kpis').innerHTML = `<span class="bad">${esc(g.error)}</span>`;
+    return;
+  }
+  const wl = g.worker_limit || 100000;
+  $('kpis').innerHTML = [
+    ['AI requests', fmt(g.today.requests)],
+    ['Errors', fmt(g.today.errors)],
+    ['Tokens', fmt(g.today.tokens)],
+    ['Worker requests', `${fmt(g.worker_today)}<span class="muted" style="font-size:12px"> / ${fmt(wl)}</span>`],
+  ].map(([k, v]) => `<div class="kpi"><b>${v}</b><span>${k}</span></div>`).join('') +
+    `<div style="grid-column:1/-1" class="muted small">Cloudflare free plan used today: ${(100 * g.worker_today / wl).toFixed(2)}%
+     <div class="bar"><i style="width:${Math.min(100, 100 * g.worker_today / wl)}%"></i></div></div>`;
+
+  $('limits').innerHTML = g.limits.length ? `<table><tr><th>Model</th><th class="n">Requests left</th><th class="n">Tokens left</th><th>Resets</th></tr>
+    ${g.limits.map((l) => `<tr><td>${esc(l.model)}<div class="muted" style="font-size:11px">${esc(l.provider)}</div></td>
+      <td class="n">${fmt(l.remaining_requests)} / ${fmt(l.limit_requests)}</td>
+      <td class="n">${fmt(l.remaining_tokens)} / ${fmt(l.limit_tokens)}</td><td>${esc(l.reset_requests || '-')}</td></tr>`).join('')}</table>`
+    : '<span class="muted">No Groq replies yet, so no limit headers yet.</span>';
+
+  $('devices').innerHTML = g.devices.length ? `<table><tr><th>Name</th><th>Status</th><th class="n">Requests</th><th></th></tr>
+    ${g.devices.map((x) => `<tr><td>${esc(x.name)}</td><td class="${x.status === 'active' ? 'ok' : 'warn'}">${esc(x.status)}</td>
+      <td class="n">${fmt(x.requests)}</td><td style="text-align:right"><button class="act" data-rm="${esc(x.id)}">Remove</button></td></tr>`).join('')}</table>
+    <div class="muted" style="font-size:12px;margin-top:6px">Updated ${new Date(g.updated * 1000).toLocaleTimeString()} · refreshes every 30 s</div>`
+    : '<span class="muted">None yet. Finish setup on the calculator and it appears here.</span>';
+}
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-rm]');
+  if (!b || !confirm('Remove this calculator from the server?')) return;
+  await post('/api/remove-device', { id: b.dataset.rm });
+  setTimeout(loadGateway, 800);
+});
+
+loadState(); loadGateway();
+setInterval(loadState, 1000);
+setInterval(loadGateway, 5000);
+</script>
+</body>
+</html>

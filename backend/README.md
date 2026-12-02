@@ -21,7 +21,13 @@ The API contract is in [docs/gateway-api.md](../docs/gateway-api.md).
 
 **Upgrading an existing gateway to 0.2.0** (pairing, dashboard, firmware updates): `bash scripts/upgrade.sh`. It creates the free D1 database, applies the schema, makes `backend/.admin-token`, deploys and checks `/v1/health`. The Groq key and existing secrets are left as they are.
 
-- **Dashboard:** `<gateway>/admin`. Paste `backend/.admin-token` into the page. It lets you approve or deny pairing codes and name, revoke or delete calculators. It shows requests per day, calculator and model, Groq's live remaining limits, and Cloudflare usage against `FREE_LIMITS`.
+- **Dashboard (only you, log in with Cloudflare):** the `calcchat-admin` Worker. It lists every calculator with
+  requests and tokens (today and all time), usage-limit bars (per-calculator daily limit, Groq requests and tokens,
+  Cloudflare Workers requests), and Kick / Block / Unblock / Rename / Delete. Set it up once:
+  1. `npx wrangler deploy -c wrangler.admin.toml`, then `npx wrangler secret put ADMIN_TOKEN -c wrangler.admin.toml` (paste `backend/.admin-token`).
+  2. Cloudflare dashboard: Workers & Pages › calcchat-admin › Settings › Domains & Routes › workers.dev › enable **Cloudflare Access**. Note the team name and the application's **AUD** tag.
+  3. `npx wrangler secret put ACCESS_TEAM -c wrangler.admin.toml`, `... ACCESS_AUD ...`, and `... ADMIN_EMAILS ...` (your email).
+  Until step 3 the dashboard refuses everyone.
 - **Several calculators:** each one pairs and gets its own token and usage row. Their chats live on each calculator's own ESP32, so nothing is shared. `DEVICE_DAILY_LIMIT` (default 300) stops one calculator from using up the shared free quota.
 - **ESP32 firmware:** `npm run publish-fw -- calc` stages `firmware/.pio/build/calc/firmware.bin`, then `npm run deploy` uploads it. Paired devices can download it.
 

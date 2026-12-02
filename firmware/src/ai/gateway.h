@@ -41,18 +41,20 @@ bool selectModelByLabel(const String &label);
 // Background housekeeping (pairing polls); call from loop().
 void loop();
 
-// Pairing: get a code, show it, wait for approval on the dashboard.
-void pairStart();
-void pairRegister(const String &name, const String &pin);  // setup PIN path
+// Setup: the ESP32 registers itself with the gateway using the name and its
+// enrollment key (empty pin), or the owner's setup PIN.
+void pairRegister(const String &name, const String &pin);
 void pairCancel();
 void pairForget();                // delete the token (unpair locally)
 uint8_t pairState();              // CC_PAIR_*
+uint8_t pairFlags();              // CC_PAIR_FLAG_REMOVED/BLOCKED after the owner kicked it
 String pairCode();
 String pairMessage();
 
 // Network firmware update from the gateway.
 void fwCheck();
 void fwInstall();                 // CC_FW_AVAILABLE (download) or CC_FW_STAGED
+void fwSkip();                    // stop offering the available version
 bool updateReady();               // CC_FLAG_UPDATE for HELLO/PING
 uint8_t fwState();                // CC_FW_*
 String fwAvailable();

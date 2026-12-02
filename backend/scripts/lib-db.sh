@@ -47,3 +47,23 @@ put_admin_secret() {
   printf '%s' "$ADMIN_TOKEN" | npx wrangler secret put ADMIN_TOKEN --env="" >/dev/null
   echo "ADMIN_TOKEN stored."
 }
+
+# Enrollment key: lets the owner's ESP32s register with just Wi-Fi + a name.
+# Baked into firmware you flash from this Mac (firmware/tools/enroll_key.py),
+# never committed and never put in public release images.
+ensure_enroll_key() {
+  if [ -s .enroll-key ]; then
+    ENROLL_KEY="$(cat .enroll-key)"
+    echo "Reusing enrollment key in backend/.enroll-key"
+  else
+    ENROLL_KEY="$(node -e 'process.stdout.write(require("crypto").randomBytes(32).toString("hex"))')"
+    printf '%s\n' "$ENROLL_KEY" > .enroll-key
+    chmod 600 .enroll-key
+    echo "Enrollment key saved to backend/.enroll-key (git-ignored)."
+  fi
+}
+
+put_enroll_secret() {
+  printf '%s' "$ENROLL_KEY" | npx wrangler secret put ENROLL_KEY --env="" >/dev/null
+  echo "ENROLL_KEY stored."
+}

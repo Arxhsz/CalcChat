@@ -2,7 +2,7 @@
 """End-to-end test: calculator protocol -> (virtual) ESP32 -> live gateway.
 
 Plays the calculator's part over the protocol and checks every feature:
-setup (Wi-Fi, name, setup PIN), chat streaming with context, history,
+setup (Wi-Fi + name; the ESP32's enrollment key, setup PIN fallback), chat streaming with context, history,
 models, firmware updates from GitHub Releases (via the gateway), link
 uploads, the dashboard, and factory reset. Removes its test calculator from
 the gateway at the end.
@@ -19,13 +19,14 @@ import os
 import struct
 import sys
 import time
+import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from calcsim import T, Link, RemoteError, cstrs, flash, lstr  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
-GW = open(os.path.join(ROOT, 'backend', '.gateway-url')).read().strip().split('=', 1)[-1]
+GW = os.environ.get('CALCCHAT_GW') or open(os.path.join(ROOT, 'backend', '.gateway-url')).read().strip().split('=', 1)[-1]
 ADMIN = open(os.path.join(ROOT, 'backend', '.admin-token')).read().strip()
 T.update(PAIR=0x16, FW_STATUS=0x50, FACTORY_RESET=0x05)
 
@@ -132,7 +133,7 @@ def main():
             i += 3 + ln
         expect('HomeNet-2G' in names, names)
         return ', '.join(names)
-    check('Setup 1/3: scan Wi-Fi', scan)
+    check('Setup 1/2: scan Wi-Fi', scan)
 
     def join(pw, want):
         link.request(T['NET_CONNECT'], lstr('HomeNet-2G') + lstr(pw))
@@ -143,8 +144,8 @@ def main():
             time.sleep(0.5)
         expect(st == want, f'wifi state {st}, expected {want}')
         return 'connected' if st == 3 else 'rejected'
-    check('Setup 1/3: wrong Wi-Fi password is rejected', lambda: join('wrong', 4))
-    check('Setup 1/3: join HomeNet-2G', lambda: join('calcchat', 3))
+    check('Setup 1/2: wrong Wi-Fi password is rejected', lambda: join('wrong', 4))
+    check('Setup 1/2: join HomeNet-2G', lambda: join('calcchat', 3))
 
     pin = admin('/v1/admin/setup-pin')['pin']
 
@@ -153,15 +154,21 @@ def main():
         st, _, msg = wait_pair(link)
         expect(st == 4 and 'Wrong setup PIN' in msg, (st, msg))
         return f'"{msg}"'
-    check('Setup 3/3: wrong PIN is refused', bad_pin)
+    check('Setup fallback: a wrong setup PIN is refused', bad_pin)
 
-    def good_pin():
-        link.request(T['PAIR'], b'\4' + lstr('E2E Test CE') + lstr(pin))
+    def has_key():
+        pl = link.request(T['PAIR'], b'\0')
+        expect(pl[-1] & 1, 'ESP32 reports no enrollment key (backend/.enroll-key missing?)')
+        return 'ESP32 has the enrollment key: setup needs only a name'
+    check('Setup 2/2: ESP32 has the server key', has_key)
+
+    def register_by_key():
+        link.request(T['PAIR'], b'\4' + lstr('E2E Test CE') + lstr(''))
         st, name, msg = wait_pair(link)
         expect(st == 3, (st, msg))
         expect(name == 'E2E Test CE', name)
-        return f'registered as "{name}"'
-    check('Setup 3/3: right PIN registers the calculator', good_pin)
+        return f'registered as "{name}" with no PIN typed'
+    check('Setup 2/2: the name alone registers the calculator', register_by_key)
 
     def models():
         for _ in range(10):
@@ -220,6 +227,55 @@ def main():
             f', Groq requests left {lim[0]["remaining_requests"]}/{lim[0]["limit_requests"]}' if lim else '')
     check('Dashboard shows the calculator and its usage', dashboard)
 
+    def name_taken():
+        # Another calculator already called "E2E Test CE": a second one can't take it.
+        dev2 = 'f' * 32
+        try:
+            body = json.dumps({'device_id': dev2, 'name': 'e2e test ce', 'key': open(os.path.join(ROOT, 'backend', '.enroll-key')).read().strip()}).encode()
+            req = urllib.request.Request(GW + '/v1/pair/register', data=body, method='POST',
+                                         headers={'content-type': 'application/json', 'user-agent': 'calcchat-e2e'})
+            urllib.request.urlopen(req, timeout=20)
+        except urllib.error.HTTPError as e:
+            j = json.loads(e.read().decode().strip().splitlines()[-1])
+            expect(e.code == 409 and j['code'] == 'name_taken', (e.code, j))
+            return f'refused: "{j["message"]}"'
+        raise AssertionError('duplicate name was accepted')
+    check('Names are unique on the server', name_taken)
+
+    def kick_rejoin():
+        admin(f'/v1/admin/devices/{state["dev"]}/kick', 'POST', {})
+        try:
+            ask(link, 0, 'hello')
+        except (AssertionError, RemoteError):
+            pass
+        st, name, _ = pair_status(link)
+        flags = link.request(T['PAIR'], b'\0')[-1]
+        expect(st == 0 and flags & 2, f'state {st} flags {flags}: calculator did not notice the kick')
+        link.request(T['PAIR'], b'\4' + lstr('E2E Test CE') + lstr(''))
+        st, name, msg = wait_pair(link)
+        expect(st == 3, (st, msg))
+        _, text, _ = ask(link, 0, 'Reply with just the word ok.')
+        return f'kicked -> Rejoin screen flag; rejoined as "{name}" and chatting again'
+    check('Kick: the calculator shows Rejoin and can rejoin', kick_rejoin)
+
+    def block_unblock():
+        admin(f'/v1/admin/devices/{state["dev"]}/block', 'POST', {})
+        try:
+            ask(link, 0, 'hello')
+        except (AssertionError, RemoteError):
+            pass
+        flags = link.request(T['PAIR'], b'\0')[-1]
+        expect(flags & 4, f'flags {flags}: block not noticed')
+        link.request(T['PAIR'], b'\4' + lstr('E2E Test CE') + lstr(''))
+        st, _, msg = wait_pair(link)
+        expect(st == 4 and 'blocked' in msg, (st, msg))
+        admin(f'/v1/admin/devices/{state["dev"]}/unblock', 'POST', {})
+        link.request(T['PAIR'], b'\4' + lstr('E2E Test CE') + lstr(''))
+        st, _, msg = wait_pair(link)
+        expect(st == 3, (st, msg))
+        return f'blocked: rejoin refused ("{msg[:40]}"); unblocked: rejoined'
+    check('Block: no rejoin until unblocked', block_unblock)
+
     def update_notice():
         st = fw(link, 1)
         for _ in range(30):
@@ -235,6 +291,22 @@ def main():
         state['update'] = st[3]
         return f'running {st[2]}, latest {st[3]}: update ready flag set'
     check('Updates: check GitHub release via gateway', update_notice)
+
+    def skip():
+        if 'update' not in state:
+            return 'nothing to skip'
+        st = fw(link, 3)
+        flags = link.request(T['PING'])[2]
+        expect(st[0] == 2 and not flags & 1, (st, flags))
+        st = fw(link, 1)                              # a manual check still offers it
+        for _ in range(30):
+            st = fw(link, 0)
+            if st[0] != 1:
+                break
+            time.sleep(0.5)
+        expect(st[0] == 3, st)
+        return f'skipped {state["update"]}: update flag off; a manual check still offers it'
+    check('Updates: Skip this version', skip)
 
     def install():
         if 'update' not in state:

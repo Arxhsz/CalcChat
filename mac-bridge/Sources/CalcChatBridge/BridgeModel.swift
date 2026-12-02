@@ -141,44 +141,8 @@ final class BridgeModel: ObservableObject {
         run("Forget", { try $0.forget(n.index) }) { self.loadNetwork() }
     }
 
-    // MARK: pairing
+    // MARK: setup status (setup itself happens on the calculator)
 
-    func register(name: String, pin: String) {
-        run("Setup", { try $0.register(name: name, pin: pin) }) { p in
-            self.pair = p
-            self.poll(every: 0.7, times: 40) {
-                self.run("Setup", { try $0.pair(0) }) { p in
-                    self.pair = p
-                    if p.state != PairState.request.rawValue {
-                        self.pollTimer?.invalidate()
-                        if p.state == PairState.paired.rawValue { self.loadSettings(); self.loadInfo() }
-                    }
-                }
-            }
-        }
-    }
-
-    func startPairing() {
-        run("Pairing", { try $0.pair(1) }) { p in
-            self.pair = p
-            self.poll(every: 1.5, times: 400) {
-                self.run("Pairing", { try $0.pair(0) }) { p in
-                    self.pair = p
-                    if p.state != PairState.waiting.rawValue && p.state != PairState.request.rawValue {
-                        self.pollTimer?.invalidate()
-                        if p.state == PairState.paired.rawValue { self.loadSettings(); self.loadInfo() }
-                    }
-                }
-            }
-        }
-    }
-
-    func cancelPairing() {
-        pollTimer?.invalidate()
-        run("Pairing", { try $0.pair(2) }) { self.pair = $0 }
-    }
-
-    func forgetPairing() { run("Pairing", { try $0.pair(3) }) { self.pair = $0 } }
 
     // MARK: firmware
 
@@ -227,6 +191,63 @@ final class BridgeModel: ObservableObject {
     }
 
     func cancelUpload() { cancelFlag = true }
+
+    /// "CE 0.2.1" from the ESP32's System Info (the calculator app it last saw).
+    var calcApp: String? { info.first { $0.0 == "Calc app" }?.1 }
+    var calcAppVersion: String? { calcApp?.split(separator: " ").last.map(String.init) }
+    var calcIsSE: Bool { calcApp?.hasPrefix("SE") ?? false }
+
+    /// Tell the ESP32 to stop offering its available update (Skip).
+    func skipFirmwareOnDevice() {
+        guard connected else { return }
+        run("Skip update", { try $0.fw(3) }) { self.fw = $0 }
+    }
+
+    /// Download the release firmware for this board and send it over the link.
+    func installFirmwareFromGitHub(_ updater: Updater) {
+        let variant = calcIsSE ? "se" : "calc"
+        let name = "calcchat-\(variant)-\(updater.latest).bin"
+        updater.working = "Downloading \(name)…"
+        Task {
+            do {
+                let data = try await updater.download(name)
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+                try data.write(to: url)
+                updater.working = nil
+                self.upload(url)
+            } catch {
+                updater.working = nil
+                self.lastError = "Download failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Download CALCHAT and send it to the calculator over its USB port
+    /// (TI link). The calculator must be on its home screen.
+    func installCalcApp(_ updater: Updater) {
+        if calcIsSE {
+            lastError = "Send CALCHAT-SE.8xk with TI Connect CE: Flash apps can't be sent from this app yet."
+            return
+        }
+        disconnect()                       // the calculator's USB is needed for the TI link
+        updater.working = "Downloading CALCHAT-CE.8xp…"
+        Task {
+            do {
+                let data = try await updater.download("CALCHAT-CE.8xp")
+                updater.working = "Sending CALCHAT to the calculator…"
+                try await Task.detached {
+                    let link = try TILink()
+                    try link.send(file: data)
+                }.value
+                updater.working = nil
+                self.log("< CALCHAT \(updater.latest) installed on the calculator")
+                self.status = "CalcChat \(updater.latest) installed. Run it on the calculator."
+            } catch {
+                updater.working = nil
+                self.lastError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
+        }
+    }
 
     private func reconnectAfterReboot() {
         status = "ESP32 restarting..."

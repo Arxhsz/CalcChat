@@ -23,7 +23,7 @@ static bool need_link(void)
 {
     if (g_link.up || link_hello() == LINK_OK)
         return true;
-    ui_message("ESP32", "Not responding. Check the link cable.");
+    ui_message("ESP32", "No answer. Check the cable.");
     return false;
 }
 
@@ -41,7 +41,7 @@ static void splash(uint8_t pct, const char *status, bool keys)
     lcd_center(45, status);
     if (keys) {
         lcd_center(51, "v" APP_VERSION);
-        ui_softkeys("Exit", "", "", "", "Retry");
+        ui_softkeys("Exit", "", "", "", "Try");
     } else {
         lcd_center(57, "v" APP_VERSION);
     }
@@ -282,7 +282,7 @@ void scr_history(void)
     for (;;) {
         ui_busy("Loading chats...");
         if (link_request(CC_CHAT_LIST, &page, 1, &r) != LINK_OK || r.len < 3) {
-            ui_message("Chats", "Could not read the chat list.");
+            ui_message("Chats", "Can't read chats.");
             return;
         }
         uint8_t total = r.data[0], count = r.data[2];
@@ -307,7 +307,7 @@ void scr_history(void)
             continue;
         }
         if (pick == count - 1 && (uint16_t)(page + 1) * CC_CHAT_PAGE_SIZE < total &&
-            ui_confirm("More chats", "Show the next page? (No opens this chat)")) {
+            ui_confirm("More chats", "Next page? (No = open chat)")) {
             page++;
             sel = 0;
             continue;
@@ -350,7 +350,7 @@ static void scan_and_join(void)
 
     ui_busy("Scanning (2.4 GHz)...");
     if (link_request(CC_NET_SCAN, &start, 1, &r) != LINK_OK) {
-        ui_message("Scan", "The ESP32 did not answer.");
+        ui_message("Scan", "No answer.");
         return;
     }
     start = 0;
@@ -389,7 +389,7 @@ static void scan_and_join(void)
     if (st != LINK_OK)
         fail("Join", st, &r);
     else
-        ui_message("Wi-Fi", "Connecting. Check the status in a few seconds.");
+        ui_busy("Connecting...");          /* no key needed: setup shows progress */
 }
 
 static void saved_networks(void)
@@ -438,7 +438,7 @@ void scr_networks(void)
             cat(e, items[i]);
             lcd_text(2, BODY_Y + 16 + i * CH_H, line);
         }
-        ui_softkeys("Back", "Scan", "", "Saved", "");
+        ui_softkeys("Back", "Scan", "", "List", "");
         lcd_show();
         uint8_t k = ui_key();
         if (k == K_YEQU || k == K_CLEAR) return;
@@ -449,8 +449,9 @@ void scr_networks(void)
 
 /* ---- pairing / update / reset ---------------------------------------- */
 
-/* First-run setup: welcome -> Wi-Fi -> name -> setup PIN. The ESP32
- * registers itself with the gateway; nothing else is needed. */
+/* First-run setup: welcome -> Wi-Fi -> name. The ESP32 registers itself
+ * with the gateway using its built-in enrollment key; only an ESP32 without
+ * the key asks for the owner's 8-digit setup PIN. */
 static bool registered(void)
 {
     link_reply_t r;
@@ -463,13 +464,17 @@ bool scr_setup(bool first_run)
     link_reply_t r;
     pw_t w;
     char name[CC_MAX_TITLE + 1];
+    /* PAIR status flags (last byte): server key, removed, blocked. */
+    uint8_t a0 = CC_PAIR_ACT_STATUS, fl = 0;
+    if (link_request(CC_PAIR, &a0, 1, &r) == LINK_OK && r.len)
+        fl = r.data[r.len - 1];
 
     if (first_run) {
-        ui_header("Welcome");
+        ui_header((fl & CC_PAIR_FLAG_REMOVED) ? "Removed" : "Welcome");
         lcd_text2(16, BODY_Y + 2, "CalcChat");
-        lcd_center(BODY_Y + 20, "Let's set you up:");
-        lcd_center(BODY_Y + 28, "Wi-Fi, a name, a PIN.");
-        ui_softkeys("Later", "", "", "", "Start");
+        lcd_center(BODY_Y + 20, (fl & CC_PAIR_FLAG_REMOVED) ? "The owner removed it." : "Let's set you up:");
+        lcd_center(BODY_Y + 28, (fl & CC_PAIR_FLAG_REMOVED) ? "Rejoin with a name." : "Wi-Fi and a name.");
+        ui_softkeys("Back", "", "", "", "Go");
         lcd_show();
         uint8_t k = ui_key();
         if (k != K_ENTER && k != K_GRAPH)
@@ -478,7 +483,8 @@ bool scr_setup(bool first_run)
     /* 1: Wi-Fi */
     while (g_link.wifi != CC_WIFI_CONNECTED) {
         scan_and_join();
-        for (uint8_t i = 0; i < 20 && g_link.wifi != CC_WIFI_CONNECTED; i++) {
+        for (uint8_t i = 0; i < 20 && g_link.wifi != CC_WIFI_CONNECTED &&
+                            (i < 2 || g_link.wifi != CC_WIFI_FAILED); i++) {
             ui_busy("Connecting...");
             delay_ms(1000);
             net_status_line(TEXT_RAM);
@@ -487,14 +493,15 @@ bool scr_setup(bool first_run)
             !ui_confirm("Wi-Fi", "Not connected. Try again?"))
             return false;
     }
-    /* 2: name */
+    /* 2: name, then register: the built-in key (empty PIN), else the PIN.
+     * After a failure (e.g. name taken) it asks for the name again. */
     strcpy(name, "My SE");
-    if (!ui_input("Setup 2/3", "Name this calculator:", name, sizeof name, false) || !name[0])
-        return false;
-    /* 3: PIN, until it works */
     for (;;) {
+        if (!ui_input("Setup 2/2", "Name this calculator:", name, sizeof name, false) || !name[0])
+            return false;
         prompt[0] = '\0';
-        if (!ui_input("Setup 3/3", "8-digit setup PIN:", prompt, CC_SETUP_PIN_LEN + 1, false))
+        if (!(fl & CC_PAIR_FLAG_KEY) &&
+            !ui_input("Setup PIN", "8-digit setup PIN:", prompt, CC_SETUP_PIN_LEN + 1, false))
             return false;
         pw_init(&w, req, sizeof req);
         pw_u8(&w, CC_PAIR_ACT_REGISTER);
@@ -509,9 +516,8 @@ bool scr_setup(bool first_run)
         }
         uint8_t state = CC_PAIR_REQUEST;
         for (uint8_t i = 0; i < 40 && state == CC_PAIR_REQUEST; i++) {
-            uint8_t act = CC_PAIR_ACT_STATUS;
             delay_ms(500);
-            if (link_request(CC_PAIR, &act, 1, &r) == LINK_OK && r.len)
+            if (link_request(CC_PAIR, &a0, 1, &r) == LINK_OK && r.len)
                 state = r.data[0];
         }
         if (state == CC_PAIR_PAIRED)
@@ -523,8 +529,10 @@ bool scr_setup(bool first_run)
         pr_str(&p, TEXT_RAM, 2);
         pr_str(&p, TEXT_RAM, 64);
         ui_message("Setup", TEXT_RAM[0] ? TEXT_RAM : "Setup failed.");
+        if (r.data[r.len - 1] & CC_PAIR_FLAG_BLOCKED)
+            return false;
     }
-    ui_message("All set", "You're ready. Pick New Chat and ask anything.");
+    ui_message("All set", "You're ready! Pick New Chat.");
     return true;
 }
 
@@ -533,15 +541,16 @@ bool scr_needs_setup(void)
     return g_link.up && !registered();
 }
 
-void scr_update(void)
+void scr_update(bool now)
 {
     link_reply_t r;
     uint8_t act = CC_FW_ACT_CHECK;
     if (!need_link())
         return;
-    /* A ready download is installed straight away; otherwise check. */
+    /* "Install now" from the update box starts right away; a ready
+     * download is shown with Install; otherwise check. */
     if (g_link.flags & CC_FLAG_UPDATE)
-        act = CC_FW_ACT_STATUS;
+        act = now ? CC_FW_ACT_INSTALL : CC_FW_ACT_STATUS;
     ui_busy("Checking for updates...");
     link_status_t st = link_request(CC_FW_STATUS, &act, 1, &r);
     for (;;) {
@@ -572,7 +581,7 @@ void scr_update(void)
             lcd_rect(15, BODY_Y + 34, 66, 6);
             lcd_fill(16, BODY_Y + 35, (uint8_t)(64u * pct / 100), 4, true);
         }
-        ui_softkeys(busy ? "" : "Back", "", "", busy ? "" : "Check", can ? "Inst" : "");
+        ui_softkeys(busy ? "" : "Back", "", "", busy ? "" : "Chk", can ? "Inst" : "");
         lcd_show();
 
         if (state == CC_FW_READY) {
@@ -580,8 +589,8 @@ void scr_update(void)
             g_link.up = false;
             for (uint8_t i = 0; i < 10 && link_hello() != LINK_OK; i++)
                 delay_ms(1000);
-            ui_message("ESP32 update", g_link.up ? "Done. Running the new firmware." :
-                       "ESP32 not back yet. Try again in a minute.");
+            ui_message("ESP32 update", g_link.up ? "Updated." :
+                       "ESP32 not back yet.");
             return;
         }
         if (busy) {
@@ -594,7 +603,7 @@ void scr_update(void)
             if (k == K_TRACE)
                 act = CC_FW_ACT_CHECK;
             else if ((k == K_GRAPH || k == K_ENTER) && can &&
-                     ui_confirm("Install update", "The ESP32 restarts. Chat is paused for a moment."))
+                     ui_confirm("Install update", "The ESP32 restarts; chat pauses."))
                 act = CC_FW_ACT_INSTALL;
             else
                 continue;
@@ -606,8 +615,7 @@ void scr_update(void)
 bool scr_factory_reset(void)
 {
     link_reply_t r;
-    if (!ui_confirm("Factory reset", "Erase Wi-Fi, pairing and all chats on the ESP32?") ||
-        !ui_confirm("Are you sure?", "This cannot be undone."))
+    if (!ui_confirm("Factory reset", "Erase Wi-Fi, setup and chats? No undo."))
         return false;
     if (!need_link())
         return false;
@@ -618,7 +626,7 @@ bool scr_factory_reset(void)
         return false;
     }
     g_link.up = false;
-    ui_message("Factory reset", "Done. The ESP32 restarts. CalcChat will close.");
+    ui_message("Factory reset", "Erased. CalcChat will close.");
     return true;
 }
 
@@ -648,7 +656,7 @@ static void next_model(void)
     setting_text(CC_SET_MODEL, 0, cur, sizeof cur);
     setting_text(CC_SET_MODEL_OPTIONS, 0, opts, 200);
     if (!opts[0]) {
-        ui_message("AI model", "No model list from the ESP32.");
+        ui_message("AI model", "No model list.");
         return;
     }
     /* Pick the option after the current one. */
@@ -675,26 +683,21 @@ static void next_model(void)
 void scr_settings(void)
 {
     static const char *const items[] = {
-        "Set up again", "ESP32 update", "AI model (next)",
-        "Reconnect ESP32", "Factory reset",
+        "Set up again", "ESP32 update", "AI model (next)", "Factory reset",
     };
     uint8_t sel = 0;
     for (;;) {
-        int pick = ui_menu("Settings", items, 5, sel);
+        int pick = ui_menu("Settings", items, 4, sel);
         if (pick < 0)
             return;
         sel = (uint8_t)pick;
-        if (pick != 3 && !need_link())
+        if (!need_link())
             continue;
         switch (pick) {
         case 0: scr_setup(false); break;
-        case 1: scr_update(); break;
+        case 1: scr_update(false); break;
         case 2: next_model(); break;
         case 3:
-            ui_busy("Reconnecting...");
-            ui_message("ESP32", link_hello() == LINK_OK ? "Connected." : "Not responding.");
-            break;
-        case 4:
             if (scr_factory_reset())
                 g_quit = true;
             break;
@@ -712,7 +715,7 @@ void scr_info(void)
         return;
     ui_busy("Reading...");
     if (link_request(CC_SYSINFO, 0, 0, &r) != LINK_OK) {
-        ui_message("System Info", "The ESP32 did not answer.");
+        ui_message("System Info", "No answer.");
         return;
     }
     /* "key\tvalue\n" lines -> "key: value" in TEXT_RAM. */
@@ -753,21 +756,38 @@ void scr_menu(void)
 {
     static const char *const base[] = {
         "1 New Chat", "2 Chat History", "3 Networks", "4 Settings",
-        "5 System Info", "6 Exit", "* Install ESP32 update",
+        "5 System Info", "6 Exit",
     };
-    uint8_t sel = 0;
+    static bool asked;            /* update box shown for this update */
+    uint8_t sel = 0, count = 6;
     for (;;) {
         bool upd = g_link.up && (g_link.flags & CC_FLAG_UPDATE);
-        uint8_t count = upd ? 7 : 6;
-        if (sel >= count) sel = 0;
+        if (!upd)
+            asked = false;
         ui_header(APP_NAME);
         for (uint8_t i = 0; i < count; i++)
             lcd_text(2, BODY_Y + i * CH_H, base[i]);
         lcd_invert(0, BODY_Y + sel * CH_H - 1, LCD_W, CH_H);
         lcd_text(0, BODY_Y + 43, upd ? "ESP32 update ready" :
                  !g_link.up ? "ESP32 not responding" : "");
-        ui_softkeys("Quit", "", "", "", "Open");
+        ui_softkeys("Quit", "", "", upd ? "Updt" : "", "Open");
         lcd_show();
+
+        /* A new update: ask in a box over the menu, once. */
+        if (upd && !asked) {
+            asked = true;
+            dialog("Update ready", "Install it now? [del] skips it.", "No", "Yes");
+            uint8_t k = ui_key();
+            if (k == K_ENTER || k == K_GRAPH)
+                scr_update(true);
+            else if (k == K_DEL) {
+                uint8_t act = CC_FW_ACT_SKIP;
+                link_reply_t r;
+                link_request(CC_FW_STATUS, &act, 1, &r);
+                g_link.flags = 0;
+            }
+            continue;
+        }
 
         /* Redraw if an update becomes ready while the menu is open. */
         uint8_t k = 0, n = 0;
@@ -791,6 +811,7 @@ void scr_menu(void)
         else if (k == K_4) pick = 3;
         else if (k == K_5) pick = 4;
         else if (k == K_6) pick = 5;
+        else if (k == K_TRACE && upd) pick = 6;
         if (pick < 0)
             continue;
         sel = (uint8_t)pick;
@@ -800,7 +821,7 @@ void scr_menu(void)
         case 2: scr_networks(); break;
         case 3: scr_settings(); break;
         case 4: scr_info(); break;
-        case 6: scr_update(); break;
+        case 6: scr_update(true); break;
         default: return;
         }
         if (g_quit)

@@ -312,13 +312,16 @@ static void test_link_demo(void)
     CHECK(r.len - 1 == strlen("demo-precise") &&
           !memcmp(r.data + 1, "demo-precise", r.len - 1));
 
-    /* Pairing: code while waiting, then paired (demo approves after ~6 polls). */
-    uint8_t act = CC_PAIR_ACT_START;
+    /* Setup: the demo ESP32 has the enrollment key (flags byte), so a name
+     * and an empty PIN register it. */
+    uint8_t act = CC_PAIR_ACT_STATUS;
     CHECK(link_request(CC_PAIR, &act, 1, &r) == LINK_OK);
-    CHECK(r.data[0] == CC_PAIR_WAITING && !strcmp((const char *)r.data + 1, "D3M-0K7"));
-    act = CC_PAIR_ACT_STATUS;
-    for (polls = 0; polls < 10 && r.data[0] == CC_PAIR_WAITING; polls++)
-        CHECK(link_request(CC_PAIR, &act, 1, &r) == LINK_OK);
+    CHECK(r.len >= 5 && (r.data[r.len - 1] & CC_PAIR_FLAG_KEY));
+    pw_init(&w, pl, sizeof pl);
+    pw_u8(&w, CC_PAIR_ACT_REGISTER);
+    pw_lstr(&w, "Desk CE");
+    pw_lstr(&w, "");
+    CHECK(link_request(CC_PAIR, pl, w.len, &r) == LINK_OK);
     CHECK(r.data[0] == CC_PAIR_PAIRED);
 
     /* Firmware: check -> available -> install -> ready -> current. */

@@ -12,7 +12,6 @@
   <nav>
     <a class="brand" href="./">Calc<span>Chat</span></a>
     <div class="links">
-      <a href="pair.html">Pair a calculator</a>
       <a href="https://github.com/Arxhsz/CalcChat/releases/latest">Downloads</a>
       <a href="https://github.com/Arxhsz/CalcChat">GitHub</a>
     </div>
@@ -22,31 +21,31 @@
   <p class="lead">An ESP32-S3 inside the calculator brings Wi-Fi. A small Cloudflare gateway talks to free AI models. The calculator app does the rest: native menus, streaming replies, saved chats.</p>
   <p class="by">An open-source project by Arxhsz.</p>
   <div class="btns">
-    <a class="btn primary" href="pair.html">Pair a calculator</a>
-    <a class="btn" href="https://github.com/Arxhsz/CalcChat/releases/latest">Latest release</a>
+    <a class="btn primary" href="https://github.com/Arxhsz/CalcChat/releases/latest">Latest release</a>
+    <a class="btn" href="https://github.com/Arxhsz/CalcChat">Source on GitHub</a>
   </div>
 
   <h2>How it fits together</h2>
   <div class="grid">
     <div class="card"><h3>Calculator app</h3><p>CALCHAT for the TI-84 Plus CE (color) and a Silver Edition version (monochrome). Same menus on both.</p></div>
     <div class="card"><h3>ESP32-S3</h3><p>Wi-Fi, chat storage and streaming. Talks to the calculator over its UART (CE) or link port (SE).</p></div>
-    <div class="card"><h3>Gateway</h3><p>A Cloudflare Worker you deploy. It holds the AI keys, so the calculator never does, and it pairs each calculator.</p></div>
+    <div class="card"><h3>Gateway</h3><p>A Cloudflare Worker you deploy. It holds the AI keys, so the calculator never does. Each calculator registers itself and gets its own key.</p></div>
     <div class="card"><h3>Updates</h3><p>Every 10 minutes the ESP32 checks for a newer release. It downloads in the background and installs only when you choose.</p></div>
   </div>
 
   <h2>Setting up a calculator</h2>
+  <p>Everything happens on the calculator. There is nothing to do on a website.</p>
   <ol>
-    <li>On the calculator: <b>Networks</b>, then <b>Scan</b>, pick your 2.4 GHz Wi-Fi and type its password.</li>
-    <li><b>Settings</b>, then <b>Pair calculator</b>. A code like <code>K7Q-4MD</code> appears.</li>
-    <li>Open <a href="pair.html">Pair a calculator</a> on any computer or phone and enter the code.</li>
+    <li>Open <b>CalcChat</b>. The first time, it shows a welcome screen.</li>
+    <li>Pick your 2.4 GHz Wi-Fi from the list and type its password.</li>
+    <li>Give the calculator a name. The ESP32 registers itself with the server, and you're done.</li>
   </ol>
-  <div class="screen"> Pair Calculator
- On your computer, open the gateway
- dashboard (/admin) and approve:
+  <div class="screen"> Setup  2 of 2: Name
+ What should this calculator be called?
 
-          <b>K 7 Q - 4 M D</b>
+ [ Desk CE_                           ]
 
- Waiting for approval...</div>
+                  <b>You're ready!</b></div>
 
   <h2>Updates</h2>
   <p>Releases are published on <a href="https://github.com/Arxhsz/CalcChat/releases">GitHub</a>. Each gateway follows the latest release.

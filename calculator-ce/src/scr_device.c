@@ -79,6 +79,35 @@ bool pair_register(const char *name, const char *pin, char *msg, uint16_t cap)
     return false;
 }
 
+/* The ESP32's setup state: state, name, message and CC_PAIR_FLAG_* (the
+ * flags byte is absent on older firmware: 0). False if it can't be read. */
+bool pair_info(pair_info_t *p)
+{
+    link_reply_t r;
+    uint8_t act = CC_PAIR_ACT_STATUS;
+    memset(p, 0, sizeof *p);
+    if (link_request(CC_PAIR, &act, 1, &r) != LINK_OK)
+        return false;
+    pr_t pr;
+    char skip[12];
+    pr_init(&pr, r.data, r.len);
+    p->state = pr_u8(&pr);
+    pr_str(&pr, skip, sizeof skip);
+    pr_str(&pr, p->name, sizeof p->name);
+    pr_str(&pr, p->msg, sizeof p->msg);
+    if (pr.err)
+        return false;
+    if (pr.pos < r.len)
+        p->flags = pr_u8(&pr);
+    return true;
+}
+
+bool pair_has_key(void)
+{
+    pair_info_t p;
+    return pair_info(&p) && (p.flags & CC_PAIR_FLAG_KEY);
+}
+
 /* Paired state from the ESP32 (false if it can't be read). */
 bool pair_is_done(void)
 {
@@ -111,11 +140,25 @@ static link_status_t fw_request(uint8_t action, fw_t *f, link_reply_t *r)
     return pr.err ? LINK_BAD_REPLY : LINK_OK;
 }
 
-/* After an install the ESP32 reboots: wait, then shake hands again. */
+/* After an install the ESP32 reboots: wait, then shake hands again.
+ * Each step redraws a clean screen (no boxes stacked on the old one). */
+static void restart_frame(const char *line1, const char *line2, uint8_t step)
+{
+    ui_begin_frame();
+    ui_header("ESP32 Update");
+    ui_text_center(UI_BODY_Y + 50, line1, C_TEXT);
+    ui_text_center(UI_BODY_Y + 66, line2, C_MUTED);
+    progress_bar(UI_BODY_Y + 92, (uint8_t)(step * 100 / 12), C_ACCENT);
+    ui_text_center(UI_BODY_Y + 120, "Keep the calculator on.", C_WARN);
+    ui_softkeys("", "", "", "", "");
+    ui_end_frame();
+}
+
 static void wait_for_reboot(fw_t *f)
 {
     for (uint8_t i = 0; i < 12; i++) {
-        ui_busy(i < 3 ? "Restarting the ESP32..." : "Reconnecting...");
+        restart_frame(i < 3 ? "Installed. Restarting the ESP32..." : "Reconnecting to the ESP32...",
+                      "This takes about 10 seconds.", i);
         delay(1000);
         if (i >= 3 && app_connect() == LINK_OK) {
             snprintf(f->msg, sizeof f->msg, "Now running %u.%u.%u.",
@@ -130,7 +173,29 @@ static void wait_for_reboot(fw_t *f)
     strcpy(f->msg, "ESP32 did not come back. Wait a minute, then Reconnect.");
 }
 
+/* Version the ESP32 has ready to install ("" if none or unknown). */
+bool fw_ready_version(char *ver, uint8_t cap, char *cur, uint8_t cur_cap)
+{
+    fw_t f = { 0 };
+    link_reply_t r;
+    if (fw_request(CC_FW_ACT_STATUS, &f, &r) != LINK_OK ||
+        (f.state != CC_FW_AVAILABLE && f.state != CC_FW_STAGED))
+        return false;
+    strncpy(ver, f.avail, cap - 1);
+    ver[cap - 1] = '\0';
+    strncpy(cur, f.current, cur_cap - 1);
+    cur[cur_cap - 1] = '\0';
+    return ver[0] != '\0';
+}
+
 void scr_update(void)
+{
+    scr_update_run(false);
+}
+
+/* The update screen. With install_now (the user already said yes in the
+ * update box) the install starts right away. */
+void scr_update_run(bool install_now)
 {
     fw_t f = { 0 };
     link_reply_t r;
@@ -138,8 +203,8 @@ void scr_update(void)
 
     if (!need_link())
         return;
-    ui_busy("Checking for updates...");
-    st = fw_request(CC_FW_ACT_CHECK, &f, &r);
+    ui_busy(install_now ? "Starting the update..." : "Checking for updates...");
+    st = fw_request(install_now ? CC_FW_ACT_INSTALL : CC_FW_ACT_CHECK, &f, &r);
     if (st != LINK_OK) {
         ui_message("ESP32 update", link_error_text(st, &r));
         return;
@@ -174,9 +239,9 @@ void scr_update(void)
             ui_text_center(y + 120, "Keep the calculator on.", C_WARN);
         }
         ui_text(UI_MARGIN, UI_FOOTER_Y - 26,
-                "Updates are checked (SHA-256) before use,", C_MUTED);
+                "Each update is SHA-256 checked and", C_MUTED);
         ui_text(UI_MARGIN, UI_FOOTER_Y - 14,
-                "and roll back if they fail to start.", C_MUTED);
+                "rolls back if it fails to start.", C_MUTED);
         ui_softkeys("Back", "", "", busy ? "" : "Check", can_install ? "Install" : "");
         ui_end_frame();
 

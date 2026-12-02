@@ -97,6 +97,12 @@ void handle(Link &link, uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *
             break;
         }
         hello = true;
+        if (model == CC_MODEL_CE || model == CC_MODEL_SE) {
+            char ver[16];
+            pr_str(&r, ver, sizeof ver);
+            if (!r.err && ver[0])
+                Settings::setCalcApp(String(model == CC_MODEL_CE ? "CE " : "SE ") + ver);
+        }
         // A host app speaking frames over USB: keep log text off that port.
         if (link.usbTap && model == CC_MODEL_HOST) Log::quiet = true;
         pw_u8(w, CC_PROTO_VERSION);
@@ -205,11 +211,8 @@ void handle(Link &link, uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *
     case CC_PAIR: {
         uint8_t action = pr_u8(&r);
         if (action == CC_PAIR_ACT_START) {
-            if (!WifiMgr::connected()) {
-                error(w, rtype, CC_ERR_NO_WIFI, "Connect to Wi-Fi first.");
-                break;
-            }
-            Gateway::pairStart();
+            error(w, rtype, CC_ERR_BAD_PAYLOAD, "Pairing codes are retired. Set up from the calculator.");
+            break;
         } else if (action == CC_PAIR_ACT_CANCEL) {
             Gateway::pairCancel();
         } else if (action == CC_PAIR_ACT_FORGET) {
@@ -218,9 +221,15 @@ void handle(Link &link, uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *
             char name[CC_MAX_TITLE + 1], pin[16];
             pr_lstr(&r, name, sizeof name);
             pr_lstr(&r, pin, sizeof pin);
-            if (r.err || !name[0] || strlen(pin) != CC_SETUP_PIN_LEN) {
+            // An empty PIN means "use this ESP32's enrollment key".
+            bool pin_ok = strlen(pin) == CC_SETUP_PIN_LEN ||
+                          (!pin[0] && Settings::hasEnrollKey());
+            if (r.err || !name[0] || !pin_ok) {
+                bool need_pin = !r.err && name[0] && !pin[0];
                 memset(pin, 0, sizeof pin);
-                error(w, rtype, CC_ERR_BAD_PAYLOAD, "Need a name and the 8-digit setup PIN.");
+                error(w, rtype, CC_ERR_BAD_PAYLOAD, need_pin
+                      ? "This ESP32 has no server key. Enter the setup PIN."
+                      : "Need a name for this calculator.");
                 break;
             }
             if (!WifiMgr::connected()) {
@@ -235,6 +244,7 @@ void handle(Link &link, uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *
         pw_str(w, Gateway::pairCode().c_str());
         pw_str(w, Settings::deviceName().c_str());
         pw_str(w, Gateway::pairMessage().c_str());
+        pw_u8(w, (Settings::hasEnrollKey() ? CC_PAIR_FLAG_KEY : 0) | Gateway::pairFlags());
         break;
     }
 
@@ -311,7 +321,7 @@ void handle(Link &link, uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *
             break;
         }
         if (!Gateway::configured()) {
-            error(w, rtype, CC_ERR_NOT_PAIRED, "Not paired. Open Settings > Pair calculator.");
+            error(w, rtype, CC_ERR_NOT_PAIRED, "Not set up with the server.");
             break;
         }
         std::string prompt((const char *)text, n);
@@ -393,7 +403,9 @@ void handle(Link &link, uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *
 
     case CC_FW_STATUS: {
         uint8_t action = pr_u8(&r);
-        if (action == CC_FW_ACT_CHECK || action == CC_FW_ACT_INSTALL) {
+        if (action == CC_FW_ACT_SKIP) {
+            Gateway::fwSkip();
+        } else if (action == CC_FW_ACT_CHECK || action == CC_FW_ACT_INSTALL) {
             if (Ota::active()) {
                 error(w, rtype, CC_ERR_BUSY, "An update is already running.");
                 break;
@@ -403,7 +415,7 @@ void handle(Link &link, uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *
                 break;
             }
             if (!Gateway::configured()) {
-                error(w, rtype, CC_ERR_NOT_PAIRED, "Pair this calculator first.");
+                error(w, rtype, CC_ERR_NOT_PAIRED, "Set up this calculator first.");
                 break;
             }
             if (action == CC_FW_ACT_CHECK) Gateway::fwCheck();

@@ -43,6 +43,7 @@ void ui_header(const char *title)
 void ui_softkeys(const char *f1, const char *f2, const char *f3, const char *f4, const char *f5)
 {
     const char *k[5] = { f1, f2, f3, f4, f5 };
+    lcd_fill(0, FOOT_Y, LCD_W, LCD_H - FOOT_Y, false);   /* no leftovers */
     lcd_hline(0, FOOT_Y - 1, LCD_W);
     for (uint8_t i = 0; i < 5; i++) {
         uint8_t slot = (uint8_t)(i * 19 + (i > 2));
@@ -85,7 +86,7 @@ uint8_t ui_wrap(uint8_t y, uint8_t rows, const char *s)
     return used;
 }
 
-static void dialog(const char *title, const char *body, const char *k1, const char *k5)
+void dialog(const char *title, const char *body, const char *k1, const char *k5)
 {
     lcd_fill(2, 10, LCD_W - 4, 44, false);
     lcd_rect(2, 10, LCD_W - 4, 44);

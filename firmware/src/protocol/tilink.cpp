@@ -99,6 +99,10 @@ fail:
 
 bool TiLinkStream::sendByte(uint8_t b) {
     if (!waitLevel(tip_, 1, STEP_US) || !waitLevel(ring_, 1, STEP_US)) return false;
+    // Give the calculator time to see its own last ack released before our
+    // first bit: a byte sent right on its heels makes it give up (found in
+    // the TilEm emulator; the SE polls its port in a loop, ~10 us/check).
+    delayMicroseconds(200);
     for (int i = 0; i < 8; i++, b >>= 1) {
         int mine = (b & 1) ? ring_ : tip_;
         int ack = (b & 1) ? tip_ : ring_;

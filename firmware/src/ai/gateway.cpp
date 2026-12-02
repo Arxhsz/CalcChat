@@ -26,7 +26,7 @@ using Gateway::G_DONE;
 using Gateway::G_ERROR;
 using Gateway::G_CANCELLED;
 
-enum CmdType : uint8_t { CMD_CHAT, CMD_MODELS, CMD_PAIR_START, CMD_PAIR_POLL, CMD_FW_CHECK, CMD_FW_INSTALL, CMD_FW_STAGE, CMD_PAIR_REGISTER };
+enum CmdType : uint8_t { CMD_CHAT, CMD_MODELS, CMD_FW_CHECK, CMD_FW_INSTALL, CMD_FW_STAGE, CMD_PAIR_REGISTER };
 
 struct Cmd {
     CmdType type;
@@ -59,10 +59,8 @@ bool modelsOk = false;
 
 // Pairing (written by the task, read by the loop; short strings under lock).
 volatile uint8_t pairSt = CC_PAIR_NONE;
-String pairCode_, pairMsg_, pairSecret_;
+String pairCode_, pairMsg_;
 String regName_, regPin_;
-uint32_t pairStartMs = 0, pairPollMs = 0;
-volatile bool pairPollQueued = false;
 
 // Firmware update.
 volatile uint8_t fwSt = CC_FW_IDLE;
@@ -244,9 +242,26 @@ bool readBody(Conn &conn, HttpHead &head, const std::string &rest, F &&onLine, S
     return ok;
 }
 
+// The server owner removed ("removed") or blocked ("blocked") this
+// calculator: forget the token so the calculator shows its Rejoin screen.
+volatile uint8_t kickFlags = 0;          // CC_PAIR_FLAG_REMOVED / _BLOCKED
+void setPair(uint8_t st, const String &msg);
+
+bool checkKicked(JsonDocument &doc) {
+    const char *code = doc["code"] | "";
+    bool blocked = !strcmp(code, "blocked");
+    if (!blocked && strcmp(code, "removed")) return false;
+    Settings::setToken("");
+    kickFlags = blocked ? CC_PAIR_FLAG_BLOCKED : CC_PAIR_FLAG_REMOVED;
+    setPair(CC_PAIR_NONE, String((const char *)(doc["message"] | "Removed from the server.")).substring(0, 90));
+    LOGF("gateway: %s by the server owner", blocked ? "blocked" : "removed");
+    return true;
+}
+
 String errorFromLine(const std::string &line, int status) {
     JsonDocument doc;
     if (deserializeJson(doc, line) == DeserializationError::Ok && doc["type"] == "error") {
+        checkKicked(doc);
         const char *m = doc["message"] | "";
         if (*m) return String(m).substring(0, 90);
     }
@@ -262,7 +277,7 @@ void runChat(uint16_t chatId, std::string *body) {
     GatewayUrl g = parseGatewayUrl(Settings::gatewayUrl().c_str());
     if (!g.valid || !Settings::hasToken()) {
         setError(Settings::hasToken() ? "Gateway URL not set." :
-                 "Not paired. Open Settings > Pair calculator.");
+                 "Not set up with the server.");
         return;
     }
     if (!WifiMgr::connected()) {
@@ -407,6 +422,7 @@ bool jsonCall(const char *method, const char *path, const std::string *body, boo
         return false;
     }
     if (status != 200) {
+        if (auth) checkKicked(out);
         err = String((const char *)(out["message"] | "Gateway error.")).substring(0, 90);
         return false;
     }
@@ -419,37 +435,21 @@ void setPair(uint8_t st, const String &msg) {
     pairMsg_ = msg;
 }
 
-void runPairStart() {
-    JsonDocument req, res;
-    req["device_id"] = Settings::deviceId();
-    req["model"] = "esp32-s3";
-    req["firmware"] = FW_VERSION;
-    std::string body;
-    serializeJson(req, body);
-    int status = 0;
-    String err;
-    if (!jsonCall("POST", "/v1/pair/start", &body, false, res, status, err)) {
-        setPair(CC_PAIR_FAILED, err);
-        return;
-    }
-    Lock l;
-    pairCode_ = (const char *)(res["code"] | "");
-    pairSecret_ = (const char *)(res["poll_secret"] | "");
-    pairStartMs = pairPollMs = millis();
-    pairSt = pairCode_.length() ? CC_PAIR_WAITING : CC_PAIR_FAILED;
-    pairMsg_ = pairCode_.length() ? "Approve this code on the dashboard." : "Gateway sent no code.";
-}
-
 void runPairRegister() {
     JsonDocument req, res;
     {
         Lock l;
         req["name"] = regName_;
-        req["pin"] = regPin_;
+        if (regPin_.length())
+            req["pin"] = regPin_;            // fallback: owner's setup PIN
+        else
+            req["key"] = Settings::enrollKey();   // normal: no typing at all
         regPin_ = "";            // never kept after the request
     }
     req["device_id"] = Settings::deviceId();
-    req["model"] = "esp32-s3";
+    const String calcApp = Settings::calcApp();
+    req["model"] = calcApp.startsWith("CE ") ? "ti84-plus-ce" :
+                   calcApp.startsWith("SE ") ? "ti84-plus-se" : "esp32-s3";
     req["firmware"] = FW_VERSION;
     std::string body;
     serializeJson(req, body);
@@ -458,6 +458,9 @@ void runPairRegister() {
     bool ok = jsonCall("POST", "/v1/pair/register", &body, false, res, status, err);
     std::fill(body.begin(), body.end(), '\0');
     if (!ok) {
+        const char *code = res["code"] | "";
+        kickFlags = !strcmp(code, "blocked") ? CC_PAIR_FLAG_BLOCKED :
+                    !strcmp(code, "name_taken") ? CC_PAIR_FLAG_NAME_TAKEN : 0;
         setPair(CC_PAIR_FAILED, err);
         return;
     }
@@ -465,45 +468,12 @@ void runPairRegister() {
     if (strlen(tok) < 16) { setPair(CC_PAIR_FAILED, "Gateway sent a bad token."); return; }
     Settings::setToken(tok);
     Settings::setDeviceName((const char *)(res["name"] | ""));
+    kickFlags = 0;
     setPair(CC_PAIR_PAIRED, "Paired.");
     LOGF("pair: registered as '%s'", Settings::deviceName().c_str());
     runModels();
 }
 
-void runPairPoll() {
-    pairPollQueued = false;
-    if (pairSt != CC_PAIR_WAITING) return;
-    JsonDocument req, res;
-    req["device_id"] = Settings::deviceId();
-    req["poll_secret"] = pairSecret_;
-    std::string body;
-    serializeJson(req, body);
-    int status = 0;
-    String err;
-    if (!jsonCall("POST", "/v1/pair/poll", &body, false, res, status, err)) {
-        if (status == 404 || status == 410) setPair(CC_PAIR_FAILED, "Code expired. Start again.");
-        return;   // transient: next poll retries
-    }
-    const char *st = res["status"] | "";
-    if (!strcmp(st, "approved")) {
-        const char *tok = res["token"] | "";
-        if (strlen(tok) < 16) { setPair(CC_PAIR_FAILED, "Gateway sent a bad token."); return; }
-        Settings::setToken(tok);
-        Settings::setDeviceName((const char *)(res["name"] | ""));
-        {
-            Lock l;
-            pairSecret_ = "";
-            pairCode_ = "";
-        }
-        setPair(CC_PAIR_PAIRED, "Paired.");
-        LOGF("pair: approved as '%s'", Settings::deviceName().c_str());
-        runModels();
-    } else if (!strcmp(st, "denied")) {
-        setPair(CC_PAIR_FAILED, "Pairing was denied on the dashboard.");
-    } else if (!strcmp(st, "expired")) {
-        setPair(CC_PAIR_FAILED, "Code expired. Start again.");
-    }
-}
 
 // --- firmware -----------------------------------------------------------------
 
@@ -575,6 +545,10 @@ void runFwCheck() {
     if (cmpVersion(ver, FW_VERSION) > 0 && Ota::staged() && Ota::stagedVersion() == ver) {
         fwSt = CC_FW_STAGED;
         fwMsg_ = String("Version ") + ver + " is downloaded. Install when ready.";
+    } else if (cmpVersion(ver, FW_VERSION) > 0 && silent && Settings::fwSkip() == ver) {
+        // The user skipped this version: automatic checks stay quiet.
+        fwSt = CC_FW_CURRENT;
+        fwMsg_ = String("Version ") + ver + " was skipped. Check to install it anyway.";
     } else if (cmpVersion(ver, FW_VERSION) > 0) {
         fwSt = CC_FW_AVAILABLE;
         fwMsg_ = String("Version ") + ver + " is available.";
@@ -685,8 +659,6 @@ void taskMain(void *) {
             delete cmd.body;
             break;
         case CMD_MODELS: runModels(); break;
-        case CMD_PAIR_START: runPairStart(); break;
-        case CMD_PAIR_POLL: runPairPoll(); break;
         case CMD_PAIR_REGISTER: runPairRegister(); break;
         case CMD_FW_CHECK: runFwCheck(); fwQueued = false; break;
         case CMD_FW_INSTALL: runFwInstall(); fwQueued = false; break;
@@ -735,21 +707,6 @@ void loop() {
         }
     }
 
-    if (pairSt == CC_PAIR_WAITING) {
-        if (now - pairStartMs > PAIR_MAX_MS) {
-            setPair(CC_PAIR_FAILED, "Code expired. Start again.");
-        } else if (!pairPollQueued && now - pairPollMs > PAIR_POLL_MS) {
-            pairPollMs = now;
-            pairPollQueued = true;
-            queueCmd(CMD_PAIR_POLL);
-        }
-    }
-}
-
-void pairStart() {
-    if (pairSt == CC_PAIR_REQUEST || pairSt == CC_PAIR_WAITING) return;
-    setPair(CC_PAIR_REQUEST, "Asking the gateway for a code...");
-    queueCmd(CMD_PAIR_START);
 }
 
 void pairRegister(const String &name, const String &pin) {
@@ -772,6 +729,16 @@ void pairForget() {
     Settings::setToken("");
     Settings::setDeviceName("");
     setPair(CC_PAIR_NONE, "Token deleted.");
+}
+
+uint8_t pairFlags() { return kickFlags; }
+
+void fwSkip() {
+    Lock l;
+    if (fwSt != CC_FW_AVAILABLE && fwSt != CC_FW_STAGED) return;
+    Settings::setFwSkip(fwAvail_);
+    fwSt = CC_FW_CURRENT;
+    fwMsg_ = String("Skipped ") + fwAvail_ + ". You'll hear about the next version.";
 }
 
 uint8_t pairState() { return pairSt; }

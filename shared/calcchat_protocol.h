@@ -116,16 +116,29 @@ enum cc_wifi_state {
 };
 
 /* PAIR: action byte, and the response
- *   u8 state, str code, str device_name, str message */
+ *   u8 state, str code, str device_name, str message, u8 flags
+ * flags (trailing; absent from older firmware = 0):
+ *   CC_PAIR_FLAG_KEY        this ESP32 has the server's enrollment key, so
+ *                           REGISTER needs only a name (send an empty PIN)
+ *   CC_PAIR_FLAG_REMOVED    the server owner removed this calculator; the
+ *                           token is gone and REGISTER rejoins
+ *   CC_PAIR_FLAG_BLOCKED    the owner blocked it; REGISTER is refused
+ *   CC_PAIR_FLAG_NAME_TAKEN the last REGISTER failed: another calculator
+ *                           already has that name */
 enum cc_pair_action {
     CC_PAIR_ACT_STATUS = 0,
     CC_PAIR_ACT_START  = 1,   /* get a code from the gateway             */
     CC_PAIR_ACT_CANCEL = 2,   /* stop waiting for approval               */
     CC_PAIR_ACT_FORGET = 3,   /* delete this device's token              */
-    CC_PAIR_ACT_REGISTER = 4  /* + lstr name, lstr setup PIN: the ESP32
-                                 registers itself with the gateway        */
+    CC_PAIR_ACT_REGISTER = 4  /* + lstr name, lstr setup PIN (empty = use
+                                 the enrollment key): the ESP32 registers
+                                 itself with the gateway                  */
 };
 #define CC_SETUP_PIN_LEN      8u
+#define CC_PAIR_FLAG_KEY      0x01u   /* has the enrollment key             */
+#define CC_PAIR_FLAG_REMOVED  0x02u   /* the owner removed it: rejoin        */
+#define CC_PAIR_FLAG_BLOCKED  0x04u   /* the owner blocked it: can't rejoin  */
+#define CC_PAIR_FLAG_NAME_TAKEN 0x08u /* last register failed: name in use   */
 enum cc_pair_state {
     CC_PAIR_NONE      = 0,    /* no token                                */
     CC_PAIR_REQUEST   = 1,    /* asking the gateway for a code           */
@@ -139,7 +152,9 @@ enum cc_pair_state {
 enum cc_fw_action {
     CC_FW_ACT_STATUS  = 0,
     CC_FW_ACT_CHECK   = 1,    /* ask the gateway for the latest version  */
-    CC_FW_ACT_INSTALL = 2     /* download + install the available one    */
+    CC_FW_ACT_INSTALL = 2,    /* download + install the available one    */
+    CC_FW_ACT_SKIP    = 3     /* "skip this version": automatic checks stop
+                                 offering it (a manual check still shows it) */
 };
 enum cc_fw_state {
     CC_FW_IDLE        = 0,

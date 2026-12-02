@@ -9,10 +9,13 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .executable(name: "CalcChatBridge", targets: ["CalcChatBridge"]),
+        .executable(name: "calcsend", targets: ["calcsend"]),
     ],
     targets: [
         // Frames, payload codec, serial port and the request engine.
-        .target(name: "CalcChatProtocol"),
+        .target(name: "CalcChatProtocol", linkerSettings: [.linkedFramework("IOUSBHost")]),
+        // Command-line sender for .8xp/.8xv files (TI DUSB over USB).
+        .executableTarget(name: "calcsend", dependencies: ["CalcChatProtocol"]),
         .executableTarget(name: "CalcChatBridge", dependencies: ["CalcChatProtocol"]),
         .testTarget(name: "CalcChatProtocolTests", dependencies: ["CalcChatProtocol"]),
     ]

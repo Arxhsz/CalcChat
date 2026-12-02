@@ -5,6 +5,7 @@
 // gateways without a database; those devices are reported as "static:name".
 // Admin: ADMIN_TOKEN secret, for the dashboard API.
 
+import { GatewayError } from './errors.js';
 import { sha256Hex } from './store.js';
 
 async function sha256(text) {
@@ -52,6 +53,12 @@ export async function authenticate(request, env, store) {
 
   if (store) {
     const row = await store.deviceByTokenHash(await sha256Hex(token));
+    if (row?.status === 'blocked') {
+      throw new GatewayError('blocked', 'This calculator was blocked by the server owner.');
+    }
+    if (row && row.status !== 'active') {
+      throw new GatewayError('removed', 'This calculator was removed from the server. Rejoin to use it again.');
+    }
     if (row) return { id: row.id, name: row.name || row.id.slice(0, 8) };
   }
   return null;

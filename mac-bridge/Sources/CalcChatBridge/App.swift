@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 @main
 struct CalcChatBridgeApp: App {
     @StateObject private var model = BridgeModel()
+    @StateObject private var updater = Updater()
 
     init() {
         // Started from Terminal (swift run) there is no bundle: still show a
@@ -19,6 +20,8 @@ struct CalcChatBridgeApp: App {
         WindowGroup("CalcChat Bridge") {
             ContentView()
                 .environmentObject(model)
+                .environmentObject(updater)
+                .onAppear { updater.start() }
                 .frame(minWidth: 820, minHeight: 560)
                 .onAppear { NSApplication.shared.activate(ignoringOtherApps: true) }
         }
@@ -28,7 +31,7 @@ struct CalcChatBridgeApp: App {
 
 enum Pane: String, CaseIterable, Identifiable {
     case overview = "Overview", wifi = "Wi-Fi", pairing = "Setup", chat = "Chat",
-         firmware = "Firmware", settings = "Settings", console = "Console"
+         firmware = "Firmware", updates = "Updates", settings = "Settings", console = "Console"
     var id: String { rawValue }
     var icon: String {
         switch self {
@@ -37,6 +40,7 @@ enum Pane: String, CaseIterable, Identifiable {
         case .pairing: return "link"
         case .chat: return "bubble.left.and.bubble.right"
         case .firmware: return "arrow.down.circle"
+        case .updates: return "sparkles"
         case .settings: return "gearshape"
         case .console: return "terminal"
         }
@@ -56,6 +60,7 @@ struct ContentView: View {
             .safeAreaInset(edge: .bottom) { ConnectionBox().padding(10) }
         } detail: {
             VStack(spacing: 0) {
+                UpdateBanner(section: $section)
                 if let e = m.lastError {
                     HStack {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
@@ -67,7 +72,9 @@ struct ContentView: View {
                     .background(.orange.opacity(0.12))
                 }
                 Group {
-                    if !m.connected && section != .console {
+                    if section == .updates {
+                        UpdatesView()
+                    } else if !m.connected && section != .console {
                         NotConnectedView()
                     } else {
                         switch section ?? .overview {
@@ -78,6 +85,7 @@ struct ContentView: View {
                         case .firmware: FirmwareView()
                         case .settings: SettingsView()
                         case .console: ConsoleView()
+                        case .updates: UpdatesView()
                         }
                     }
                 }
@@ -237,36 +245,22 @@ struct WifiView: View {
 
 struct PairingView: View {
     @EnvironmentObject var m: BridgeModel
-    @State private var name = "My CE"
-    @State private var pin = ""
 
     var body: some View {
         ScrollView {
-            Card(title: "Set up with the server") {
+            Card(title: "Server setup") {
                 let s = PairState(rawValue: m.pair?.state ?? 0) ?? .none
                 if s == .paired {
                     Label("Set up\(m.pair?.name.isEmpty == false ? " as \"\(m.pair!.name)\"" : "").", systemImage: "checkmark.seal.fill")
                         .foregroundStyle(.green)
-                    Button("Remove from this device", role: .destructive) { m.forgetPairing() }
                 } else {
-                    Text("Give this calculator a name and enter the 8-digit setup PIN from your gateway dashboard.")
-                        .foregroundStyle(.secondary)
-                    TextField("Name", text: $name).frame(maxWidth: 260)
-                    TextField("Setup PIN", text: $pin)
-                        .frame(maxWidth: 160)
-                        .font(.system(.body, design: .monospaced))
-                        .onChange(of: pin) { pin = String(pin.filter(\.isNumber).prefix(8)) }
-                    if s == .failed, let msg = m.pair?.message, !msg.isEmpty {
-                        Text(msg).foregroundStyle(.red)
-                    }
-                    if s == .request {
-                        HStack { ProgressView().controlSize(.small); Text("Setting up...") }
-                    } else {
-                        Button("Set up") { m.register(name: name, pin: pin) }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(name.isEmpty || pin.count != 8)
-                    }
+                    Label("Not set up yet.", systemImage: "exclamationmark.circle")
+                        .foregroundStyle(.orange)
                 }
+                // Setup never leaves the calculator: Wi-Fi, then a name, in
+                // the CalcChat app. This pane only shows the result.
+                Text("Setup happens on the calculator: open CalcChat, pick Wi-Fi, give it a name. To set it up again, use Settings > Set up again on the calculator.")
+                    .foregroundStyle(.secondary)
             }
             .padding(20)
         }
@@ -434,5 +428,116 @@ struct ConsoleView: View {
             }
             .padding(8)
         }
+    }
+}
+
+// MARK: updates
+
+/// One line per new version (ESP32, calculator app, this app), above every
+/// pane. Install / Remind me later / Skip this version.
+struct UpdateBanner: View {
+    @EnvironmentObject var m: BridgeModel
+    @EnvironmentObject var u: Updater
+    @Binding var section: Pane?
+
+    var body: some View {
+        let _ = u.snoozeChanged
+        let offers = u.offers(esp32: m.hello?.firmware, calcApp: m.calcAppVersion)
+        VStack(spacing: 0) {
+            if let w = u.working {
+                HStack { ProgressView().controlSize(.small); Text(w); Spacer() }
+                    .padding(10).background(.blue.opacity(0.10))
+            }
+            ForEach(offers) { o in
+                HStack(spacing: 10) {
+                    Image(systemName: "sparkles").foregroundStyle(.blue)
+                    Text("\(o.part.rawValue) \(o.latest) is available").bold()
+                    Text("(you have \(o.current))").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Install") { UpdateActions.install(o, m, u) }.buttonStyle(.borderedProminent)
+                    Button("Remind me later") { u.remindLater(o) }
+                    Button("Skip this version") {
+                        u.skip(o)
+                        if o.part == .esp32 { m.skipFirmwareOnDevice() }
+                    }
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(.blue.opacity(0.08))
+            }
+        }
+    }
+}
+
+enum UpdateActions {
+    @MainActor static func install(_ o: UpdateOffer, _ m: BridgeModel, _ u: Updater) {
+        switch o.part {
+        case .esp32: m.installFirmwareFromGitHub(u)
+        case .calcApp:
+            let a = NSAlert()
+            a.messageText = "Install CalcChat \(o.latest) on the calculator"
+            a.informativeText = "On the calculator: stop the USB Bridge and quit CalcChat, so it shows its home screen. Keep the USB cable plugged in, then click Send."
+            a.addButton(withTitle: "Send")
+            a.addButton(withTitle: "Cancel")
+            if a.runModal() == .alertFirstButtonReturn { m.installCalcApp(u) }
+        case .mac:
+            Task {
+                u.working = "Downloading CalcChat Bridge \(o.latest)…"
+                do { try await u.installMac() } catch {
+                    u.working = nil
+                    m.lastError = "Update failed: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+}
+
+struct UpdatesView: View {
+    @EnvironmentObject var m: BridgeModel
+    @EnvironmentObject var u: Updater
+
+    var body: some View {
+        let _ = u.snoozeChanged
+        ScrollView {
+            VStack(spacing: 16) {
+                Card(title: "Latest release on GitHub") {
+                    Text(u.latestTag.isEmpty ? "Not checked yet." : "\(u.latestTag) · github.com/\(Updater.repo)")
+                    if let e = u.error { Text(e).foregroundStyle(.red) }
+                    HStack {
+                        Button("Check now") { u.check() }
+                        if let t = u.lastCheck { Text("Last checked \(t.formatted(date: .omitted, time: .shortened)); every 10 minutes.").foregroundStyle(.secondary) }
+                    }
+                }
+                Card(title: "Installed") {
+                    row("ESP32 firmware", m.hello?.firmware ?? "connect to see")
+                    row("Calculator app", m.calcApp ?? "connect to see")
+                    row("CalcChat Bridge", Updater.macVersion.isEmpty ? "development build" : Updater.macVersion)
+                }
+                let all = u.offers(esp32: m.hello?.firmware, calcApp: m.calcAppVersion, visibleOnly: false)
+                Card(title: "Updates") {
+                    if all.isEmpty { Text("Everything is up to date.").foregroundStyle(.secondary) }
+                    ForEach(all) { o in
+                        HStack {
+                            Text("\(o.part.rawValue): \(o.current) → \(o.latest)")
+                            if u.isSkipped(o) { Text("skipped").foregroundStyle(.secondary) }
+                            else if u.isSnoozed(o) { Text("reminding tomorrow").foregroundStyle(.secondary) }
+                            Spacer()
+                            Button("Install") { UpdateActions.install(o, m, u) }
+                            if u.isSkipped(o) || u.isSnoozed(o) { Button("Show again") { u.unskip(o) } }
+                        }
+                    }
+                }
+                Card(title: "Install CALCHAT on the calculator now") {
+                    Text("Sends the latest CALCHAT to a TI-84 Plus CE on USB (it must be on its home screen, not in CalcChat). Same as TI Connect CE, without leaving this app.")
+                        .foregroundStyle(.secondary)
+                    Button("Send CALCHAT \(u.latest.isEmpty ? "" : u.latest)") { m.installCalcApp(u) }
+                        .disabled(u.latest.isEmpty)
+                }
+            }
+            .padding(20)
+        }
+    }
+
+    private func row(_ k: String, _ v: String) -> some View {
+        HStack { Text(k).foregroundStyle(.secondary).frame(width: 140, alignment: .leading); Text(v); Spacer() }
     }
 }

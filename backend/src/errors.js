@@ -2,6 +2,9 @@
 
 export const STATUS = {
   auth: 401,
+  removed: 401,      // the owner removed this calculator; it can rejoin
+  blocked: 403,      // the owner blocked this calculator
+  name_taken: 409,
   bad_request: 400,
   not_found: 404,
   rate_limited: 429,

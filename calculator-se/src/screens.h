@@ -14,6 +14,6 @@ void scr_settings(void);
 void scr_info(void);
 bool scr_setup(bool first_run);
 bool scr_needs_setup(void);
-void scr_update(void);
+void scr_update(bool now);
 bool scr_factory_reset(void);
 #endif

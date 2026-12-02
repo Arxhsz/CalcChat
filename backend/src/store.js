@@ -19,10 +19,19 @@ export class Store {
 
   // --- devices -----------------------------------------------------------
 
+  // Any status: the caller tells a removed or blocked calculator so.
   deviceByTokenHash(hash) {
     return this.db.prepare(
-      "SELECT id, name FROM devices WHERE token_hash = ? AND status = 'active'",
+      'SELECT id, name, status FROM devices WHERE token_hash = ?',
     ).bind(hash).first();
+  }
+
+  // Is `name` used by another calculator (case-insensitive)?
+  nameTaken(name, exceptId) {
+    return this.db.prepare(
+      `SELECT 1 AS x FROM devices
+        WHERE lower(name) = lower(?) AND id != ? AND status IN ('active', 'blocked')`,
+    ).bind(name, exceptId).first('x');
   }
 
   device(id) {
@@ -91,13 +100,13 @@ export class Store {
     ).bind(id).run();
   }
 
+  // removed | blocked | active. The token hash is kept, so the calculator's
+  // next request can be told why it no longer works (and it then forgets
+  // the token); a new registration replaces it.
   setStatus(id, status) {
-    const clearToken = status === 'revoked' || status === 'denied';
     return this.db.prepare(
-      `UPDATE devices SET status = ?, code = CASE WHEN ? THEN NULL ELSE code END,
-              token_hash = CASE WHEN ? THEN NULL ELSE token_hash END, token_once = NULL
-        WHERE id = ?`,
-    ).bind(status, clearToken ? 1 : 0, status === 'revoked' ? 1 : 0, id).run();
+      'UPDATE devices SET status = ?, code = NULL, token_once = NULL WHERE id = ?',
+    ).bind(status, id).run();
   }
 
   rename(id, name) {
@@ -207,7 +216,7 @@ export class Store {
 
   async overview(now, days = 7) {
     const since = today(now - (days - 1) * 86400000);
-    const [byDay, byDevice, byModel, limits, worker] = await this.db.batch([
+    const [byDay, byDevice, byModel, limits, worker, totals] = await this.db.batch([
       this.db.prepare(
         `SELECT day, SUM(requests) AS requests, SUM(errors) AS errors,
                 SUM(prompt_tokens + completion_tokens) AS tokens
@@ -225,6 +234,11 @@ export class Store {
       ).bind(today(now)),
       this.db.prepare('SELECT * FROM provider_limits ORDER BY model'),
       this.db.prepare('SELECT day, count FROM worker_requests WHERE day >= ? ORDER BY day').bind(since),
+      this.db.prepare(
+        `SELECT device, SUM(requests) AS requests, SUM(prompt_tokens) AS prompt_tokens,
+                SUM(completion_tokens) AS completion_tokens
+           FROM usage GROUP BY device`,
+      ),
     ]);
     return {
       byDay: byDay.results,
@@ -232,6 +246,7 @@ export class Store {
       byModel: byModel.results,
       limits: limits.results,
       worker: worker.results,
+      totals: totals.results,          // all time, per calculator
     };
   }
 }

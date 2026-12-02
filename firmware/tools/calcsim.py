@@ -11,7 +11,7 @@ text console), so the first form works with either build.
 
 Type a message to chat. Commands: /info /wifi /scan /join <n> /saved
 /chats /open <id> /new /models /model <label> /ping /quit
-/pair (get a code, wait for dashboard approval)   /unpair
+/setup <name> [PIN] (register; the ESP32's key is used when no PIN)   /unpair
 /fw (check gateway)  /fwinstall  /flash <firmware.bin> (upload over this link)
 /factory (erase everything on the ESP32)
 Self-test of the codec (no hardware): python3 tools/calcsim.py --selftest
@@ -310,14 +310,12 @@ def repl(port):
                     idx, n = pl[i], pl[i + 2]
                     print(f'  {idx}: {pl[i + 3:i + 3 + n].decode()}')
                     i += 3 + n
-            elif line == '/pair':
-                st = pair_status(link.request(T['PAIR'], b'\1'))
-                shown = ''
-                while st[0] in ('requesting', 'waiting'):
-                    if st[1] and st[1] != shown:
-                        shown = st[1]
-                        print(f'  code {shown}: approve it on the dashboard (Ctrl+C stops)')
-                    time.sleep(1)
+            elif line.startswith('/setup '):
+                parts = line.split()
+                name, pin = parts[1], (parts[2] if len(parts) > 2 else '')
+                st = pair_status(link.request(T['PAIR'], b'\4' + lstr(name) + lstr(pin)))
+                while st[0] == 'requesting':
+                    time.sleep(0.5)
                     st = pair_status(link.request(T['PAIR'], b'\0'))
                 print(f'  {st[0]}: {st[3]} {st[2]}')
             elif line == '/unpair':

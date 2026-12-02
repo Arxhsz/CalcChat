@@ -61,6 +61,13 @@ def log(*a):
     print(time.strftime('%H:%M:%S'), *a, flush=True)
 
 
+class GwError(Exception):
+    """An error reply from the gateway, with its error code."""
+    def __init__(self, code, msg):
+        super().__init__(msg)
+        self.code = code
+
+
 class Remote(Exception):
     def __init__(self, code, msg):
         super().__init__(msg)
@@ -141,7 +148,7 @@ class Gateway:
         except (ValueError, IndexError):
             j = {}
         if r.status != 200:
-            raise Remote(ERR['AI'], (j.get('message') or f'Gateway error HTTP {r.status}')[:90])
+            raise GwError(j.get('code', ''), (j.get('message') or f'Gateway error HTTP {r.status}')[:90])
         return j
 
 
@@ -165,9 +172,29 @@ class VirtualEsp32:
         # firmware
         self.fw = dict(state=FW_IDLE, pct=0, avail='', msg='', manifest=None)
         self.upload = None
+        self.enroll = ''
+        self.kick = 0          # CC_PAIR_FLAG_REMOVED (2) / BLOCKED (4) / NAME_TAKEN (8)
         self.boot = time.time()
         if self.st.get('token'):
             threading.Thread(target=self.load_models, daemon=True).start()
+        # Like the firmware: check GitHub releases (via the gateway) on its
+        # own, first CHECK_FIRST s after boot/setup, then every 10 minutes.
+        self.check_first, self.last_check = 60, 0.0
+        threading.Thread(target=self._auto_check, daemon=True).start()
+
+    def _auto_check(self):
+        while True:
+            time.sleep(2)
+            if not self.st.get('token') or self.wifi != W_CONNECTED:
+                continue
+            if self.fw['state'] in (FW_CHECKING, FW_DOWNLOADING, FW_READY) or self.upload:
+                continue
+            due = self.check_first if not self.last_check else 600
+            since = time.time() - (self.last_check or max(self.boot, self.st.get('setup_at', 0)))
+            if since >= due:
+                self.last_check = time.time()
+                self.do_fw_check(silent=True)
+                log(f'auto update check: {self.fw["msg"]}')
 
     # ---- persistence ------------------------------------------------------
     def _load(self):
@@ -199,24 +226,49 @@ class VirtualEsp32:
             self.default_model = j.get('default') or ''
             log('models:', ', '.join(m['label'] for m in self.models))
         except Exception as e:  # noqa: BLE001
+            if isinstance(e, GwError):
+                self.check_kicked(e.code, str(e))
             log('models failed:', e)
 
     def do_register(self, name, pin):
+        app_model = self.st.get('calc_app', '').partition(' ')[0]
+        model = {'CE': 'virtual-ti84-plus-ce', 'SE': 'virtual-ti84-plus-se'}.get(
+            app_model, 'virtual-esp32')
+        body = {'device_id': self.st['device_id'], 'name': name,
+                'model': model, 'firmware': self.st['fw']}
+        if pin:
+            body['pin'] = pin                 # fallback: owner's setup PIN
+        else:
+            body['key'] = self.enroll         # normal: just Wi-Fi + a name
         try:
-            j = self.gw.json('POST', '/v1/pair/register', {
-                'device_id': self.st['device_id'], 'name': name, 'pin': pin,
-                'model': 'virtual-esp32', 'firmware': self.st['fw']})
+            j = self.gw.json('POST', '/v1/pair/register', body)
             self.st['token'], self.st['name'] = j['token'], j.get('name', name)
+            self.st['setup_at'] = time.time()
             self.save()
-            self.pair = (P_PAIRED, 'Paired.')
+            self.pair, self.kick = (P_PAIRED, 'Paired.'), 0
             log(f'registered as "{self.st["name"]}"')
             self.load_models()
         except Remote as e:
             self.pair = (P_FAILED, str(e))
             log('register failed:', e)
+        except GwError as e:
+            self.kick = {'blocked': 4, 'name_taken': 8}.get(e.code, 0)
+            self.pair = (P_FAILED, str(e))
+            log('register failed:', e)
         except Exception as e:  # noqa: BLE001
             self.pair = (P_FAILED, 'Could not reach the gateway.')
             log('register error:', e)
+
+    def check_kicked(self, code, msg):
+        """The owner removed or blocked this calculator: forget the token
+        (like the firmware), so the calculator shows its Rejoin screen."""
+        if code not in ('removed', 'blocked'):
+            return
+        self.st.pop('token', None)
+        self.save()
+        self.kick = 4 if code == 'blocked' else 2
+        self.pair = (P_NONE, msg[:90])
+        log(f'{code} by the server owner')
 
     def do_chat(self, chat_id, body):
         self.gen_text, self.gen_err, self.gen_state = '', '', 'running'
@@ -224,8 +276,9 @@ class VirtualEsp32:
             c, r = self.gw.call('POST', '/v1/chat', body, token=self.st.get('token'), timeout=60)
             if r.status != 200:
                 raw = r.read().decode(errors='replace').strip().splitlines()
-                msg = json.loads(raw[-1]).get('message', '') if raw else ''
-                raise Remote(ERR['AI'], msg or f'Gateway error HTTP {r.status}')
+                j = json.loads(raw[-1]) if raw else {}
+                self.check_kicked(j.get('code', ''), j.get('message', ''))
+                raise Remote(ERR['AI'], j.get('message') or f'Gateway error HTTP {r.status}')
             buf = b''
             while not self.gen_cancel:
                 chunk = r.read1(256) if hasattr(r, 'read1') else r.read(256)
@@ -254,17 +307,23 @@ class VirtualEsp32:
             self.save()
         log(f'chat {chat_id}: {self.gen_state}, {len(self.gen_text)} chars')
 
-    def do_fw_check(self, install=False):
+    def do_fw_check(self, install=False, silent=False):
         try:
             self.fw.update(state=FW_CHECKING, msg='Checking...')
             m = self.gw.json('GET', f'/v1/firmware/latest?variant={VARIANT}', token=self.st.get('token'))
             self.fw['manifest'] = m
             newer = tuple(int(x) for x in m['version'].split('.')) > self.fw_tuple()
+            if newer and silent and self.st.get('fw_skip') == m['version']:
+                self.fw.update(avail=m['version'], state=FW_CURRENT,
+                               msg=f'Version {m["version"]} was skipped. Check to install it anyway.')
+                return
             self.fw.update(avail=m['version'], state=FW_AVAILABLE if newer else FW_CURRENT,
                            msg=f'Version {m["version"]} is available.' if newer else 'Up to date.')
             if install and newer:
                 self.do_fw_install()
         except Exception as e:  # noqa: BLE001
+            if isinstance(e, GwError):
+                self.check_kicked(e.code, str(e))
             self.fw.update(state=FW_FAILED, msg=str(e)[:90])
 
     def do_fw_install(self):
@@ -297,7 +356,7 @@ class VirtualEsp32:
             self.st['fw'] = version
             self.save()
         log('rebooting' + (f' into {version}' if version else ''))
-        self.last_key, self.boot = None, time.time()
+        self.last_key, self.boot, self.last_check = None, time.time(), 0.0
         self.fw.update(state=FW_IDLE, pct=0)
 
     # ---- protocol ---------------------------------------------------------
@@ -312,13 +371,19 @@ class VirtualEsp32:
                 raise Remote(10, 'Protocol version mismatch. Update the app.')
             v = self.fw_tuple()
             out += bytes([1, *v]) + struct.pack('<H', CAPS) + bytes([self.wifi, self.flags()])
-            log('HELLO from model', r.u8())
+            model = r.u8()
+            if model in (1, 2):
+                rest = pl[2:].split(b'\0')[0].decode('ascii', 'replace')
+                if rest:
+                    self.st['calc_app'] = ('CE ' if model == 1 else 'SE ') + rest
+            log('HELLO from model', model, self.st.get('calc_app', ''))
         elif typ == T['PING']:
             out += bytes([self.wifi, 1 if self.gen_state == 'running' else 0, self.flags()])
         elif typ == T['SLEEP']:
             log('SLEEP (ignored by the virtual board)')
         elif typ == T['SYSINFO']:
             info = [('Firmware', self.st['fw'] + ' (virtual)'), ('Board', 'Virtual ESP32 on this Mac'),
+                    *([('Calc app', self.st['calc_app'])] if self.st.get('calc_app') else []),
                     ('Uptime', f'{int(time.time() - self.boot)}s'),
                     ('Wi-Fi', self.ssid if self.wifi == W_CONNECTED else 'not connected'),
                     ('Gateway', self.gw.host), ('Paired', self.st.get('name', 'no') if self.st.get('token') else 'no'),
@@ -367,13 +432,15 @@ class VirtualEsp32:
             n = known.get(ssid)
             self.ssid, self.wifi, self.connect_at = ssid, W_CONNECTING, time.time() + 2
             self.connect_ok = bool(n) and (not n[2] or pw == n[3])
-            log(f'joining {ssid}')
+            log(f'joining {ssid} (password {len(pw)} chars)')
         elif typ == T['PAIR']:
             act = r.u8()
             if act == 4:
                 name, pin = r.lstr(), r.lstr()
-                if not name or len(pin) != 8:
-                    raise Remote(ERR['BAD_PAYLOAD'], 'Need a name and the 8-digit setup PIN.')
+                if not name:
+                    raise Remote(ERR['BAD_PAYLOAD'], 'Need a name for this calculator.')
+                if len(pin) != 8 and not (not pin and self.enroll):
+                    raise Remote(ERR['BAD_PAYLOAD'], 'This ESP32 has no server key. Enter the setup PIN.')
                 if self.wifi != W_CONNECTED:
                     raise Remote(ERR['NO_WIFI'], 'Connect to Wi-Fi first.')
                 self.pair = (P_REQUEST, 'Setting up with the server...')
@@ -382,8 +449,9 @@ class VirtualEsp32:
                 self.st.pop('token', None)
                 self.save()
                 self.pair = (P_NONE, 'Token deleted.')
-            out += bytes([self.pair[0]]) + cstr('') + cstr(self.st.get('name', '') if self.pair[0] == P_PAIRED else '')
+            out += bytes([self.pair[0]]) + cstr('') + cstr(self.st.get('name', ''))
             out += cstr(self.pair[1])
+            out += bytes([(1 if self.enroll else 0) | self.kick])   # CC_PAIR_FLAG_*
         elif typ == T['CHAT_LIST']:
             page = r.u8()
             ids = sorted((int(k) for k in self.st['chats']), reverse=True)
@@ -490,6 +558,12 @@ class VirtualEsp32:
             if act == 1:
                 threading.Thread(target=self.do_fw_check, daemon=True).start()
                 self.fw.update(state=FW_CHECKING, msg='Checking...')
+            elif act == 3:                       # skip this version
+                if self.fw['state'] in (FW_AVAILABLE, FW_STAGED):
+                    self.st['fw_skip'] = self.fw['avail']
+                    self.save()
+                    self.fw.update(state=FW_CURRENT, msg=f"Skipped {self.fw['avail']}. You'll hear about the next version.")
+                    log(f"update {self.fw['avail']} skipped")
             elif act == 2:
                 if self.fw['state'] not in (FW_AVAILABLE, FW_STAGED):
                     raise Remote(ERR['UPDATE'], 'Check for updates first.')
@@ -569,6 +643,10 @@ def main():
     ap.add_argument('--gateway', help='gateway URL (default: backend/.gateway-url)')
     ap.add_argument('--reset', action='store_true', help='forget Wi-Fi, pairing and chats first')
     ap.add_argument('--fw', help='pretend to run this firmware version, e.g. 0.2.0')
+    ap.add_argument('--check-after', type=int, default=60,
+                    help='seconds after boot/setup before the first automatic update check (firmware: 60)')
+    ap.add_argument('--no-key', action='store_true',
+                    help='act like a board without the enrollment key (setup asks for the PIN)')
     a = ap.parse_args()
     url = a.gateway
     if not url:
@@ -577,6 +655,12 @@ def main():
     if a.reset:
         shutil.rmtree(HOME, ignore_errors=True)
     dev = VirtualEsp32(url)
+    # Like an own firmware build: backend/.enroll-key is "baked in".
+    kp = os.path.join(os.path.dirname(__file__), '..', '..', 'backend', '.enroll-key')
+    if not a.no_key and os.path.exists(kp):
+        dev.enroll = open(kp).read().strip().lower()
+    log('enrollment key: ' + ('yes (setup = Wi-Fi + name)' if dev.enroll else 'none (setup asks for the PIN)'))
+    dev.check_first = a.check_after
     if a.fw:
         dev.st['fw'] = a.fw
         dev.save()

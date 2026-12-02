@@ -19,15 +19,20 @@ Mac (CalcChat Bridge) --USB--> CE --UART--^
 | `firmware/` | ESP32-S3 firmware (PlatformIO / Arduino-ESP32) |
 | `backend/` | Gateway: Cloudflare Worker, D1, dashboard |
 | `mac-bridge/` | CalcChat Bridge for Mac (SwiftUI) |
-| `site/` | GitHub Pages site and pairing page |
+| `site/` | GitHub Pages site |
 | `shared/` | Protocol header, framing and payload codec shared by all C code |
 | `docs/` | Protocol, gateway API, hardware notes |
 
 ## Setting up a calculator
 
-1. On the calculator, go to *Networks › Scan*, pick your Wi-Fi and type its password.
-2. Go to *Settings › Pair calculator* and note the code it shows.
-3. On https://arxhsz.github.io/CalcChat/pair.html, enter the code. This needs your gateway's owner key once per browser.
+Everything happens on the calculator:
+
+1. Open *CalcChat*. The first time, a welcome screen starts the setup.
+2. Pick your 2.4 GHz Wi-Fi and type its password.
+3. Give the calculator a name. The ESP32 registers itself with your gateway, and you're done.
+
+This works because ESP32 firmware you build and flash yourself carries your gateway's enrollment key (`backend/.enroll-key`, created by `backend/scripts/setup.sh`).
+An ESP32 without it (for example one flashed only from a public release) asks for the 8-digit setup PIN from the dashboard instead.
 
 Each calculator gets its own token and usage count. Its chats stay on its own ESP32.
 

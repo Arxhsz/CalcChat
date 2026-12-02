@@ -24,12 +24,12 @@ static void draw_splash(uint8_t pct, const char *status, uint8_t status_color,
     ui_begin_frame();
 
     /* Wordmark: "Calc" in text colour, "Chat" in accent. */
-    gfx_SetTextScale(3, 3);
+    ui_text_scale(3);
     int w = 8 * 8 * 3;
     int x = (UI_W - w) / 2;
     ui_text(x, 58, "Calc", C_TEXT);
     ui_text(x + 4 * 24, 58, "Chat", C_ACCENT);
-    gfx_SetTextScale(1, 1);
+    ui_text_scale(1);
     ui_text_center(92, APP_TAGLINE, C_MUTED);
 
     /* Loading bar. */
@@ -136,50 +136,98 @@ static const char *const menu_items[] = {
     "Settings",
     "System Info",
     "Exit",
-    "Install ESP32 update",   /* only listed while an update is ready */
 };
-#define MENU_BASE   6u
-#define MENU_UPDATE 6u
+#define MENU_COUNT  6u
+
+/* ESP32 update: a box pops up over the menu once per version; after
+ * "Later" a small notice box stays, and [trace] (Update) brings it back. */
+static char upd_ver[12], upd_offered[12];
 
 static bool update_ready(void)
 {
     return g_link.up && (g_link.flags & CC_FLAG_UPDATE);
 }
 
-static uint16_t menu_count(void)
+/* Ask about the update in a box. True if the user chose to install. */
+static bool update_box(void)
 {
-    return update_ready() ? MENU_BASE + 1 : MENU_BASE;
+    char cur[12], body[140];
+    if (!fw_ready_version(upd_ver, sizeof upd_ver, cur, sizeof cur)) {
+        upd_ver[0] = '\0';
+        strcpy(upd_offered, "-");      /* don't ask again until it changes */
+        return false;
+    }
+    strcpy(upd_offered, upd_ver);
+    snprintf(body, sizeof body,
+             "ESP32 firmware %s is ready (you have %s). Install it now? "
+             "It takes about a minute. [del] skips this version.",
+             upd_ver, cur);
+    uint8_t a = ui_ask3("Update available", body,
+                        "[enter] Install  [clear] Later", true);
+    if (a == UI_THIRD) {
+        /* Skip this version: the ESP32 stops offering it. */
+        link_reply_t r;
+        uint8_t act = CC_FW_ACT_SKIP;
+        if (link_request(CC_FW_STATUS, &act, 1, &r) == LINK_OK)
+            g_link.flags &= (uint8_t)~CC_FLAG_UPDATE;
+        ui_message("Update skipped",
+                   "You'll hear about the next version. To install this one "
+                   "anyway: Settings > ESP32 firmware update.");
+    }
+    return a == UI_YES;
 }
 
 static const char *menu_label(uint16_t i, void *ctx, const char **right)
 {
     static char num[4];
     (void)ctx;
-    num[0] = i == MENU_UPDATE ? '*' : (char)('1' + i);
+    num[0] = (char)('1' + i);
     num[1] = '\0';
     *right = num;
     return menu_items[i];
 }
 
+/* Kicked by the server owner while the app was open? Then Rejoin. */
+static void check_kicked(void)
+{
+    pair_info_t p;
+    if (g_link.up && pair_info(&p) && p.state != CC_PAIR_PAIRED &&
+        (p.flags & (CC_PAIR_FLAG_REMOVED | CC_PAIR_FLAG_BLOCKED)))
+        scr_rejoin();
+}
+
 void scr_menu(void)
 {
     uint16_t sel = 0, top = 0;
+    bool check = false;          /* after a screen returns */
 
     for (;;) {
+        if (check) {
+            check = false;
+            check_kicked();
+        }
         char status[64];
 
         ui_begin_frame();
-        uint16_t count = menu_count();
+        uint16_t count = MENU_COUNT;
         if (sel >= count)
             sel = 0;
         ui_header(APP_NAME);
         ui_list(UI_BODY_Y + 4, (uint8_t)count, count, sel, &top,
                 menu_label, NULL);
 
-        if (update_ready()) {
-            /* Never interrupts anything: just a note on the menu. */
-            ui_text(UI_MARGIN, UI_FOOTER_Y - 46, "ESP32 update ready - select *",
-                    C_ACCENT);
+        bool upd = update_ready();
+        if (!upd)
+            upd_offered[0] = '\0';     /* installed or gone: ask about the next one */
+        if (upd && upd_offered[0]) {
+            /* "Later" was chosen: a small notice box, never in the way. */
+            gfx_SetColor(C_PANEL);
+            gfx_FillRectangle(UI_MARGIN, UI_FOOTER_Y - 70, UI_W - 2 * UI_MARGIN, 22);
+            gfx_SetColor(C_ACCENT);
+            gfx_Rectangle(UI_MARGIN, UI_FOOTER_Y - 70, UI_W - 2 * UI_MARGIN, 22);
+            snprintf(status, sizeof status, "ESP32 update %s is ready.",
+                     upd_ver[0] ? upd_ver : "");
+            ui_text(UI_MARGIN + 8, UI_FOOTER_Y - 63, status, C_ACCENT);
         }
         snprintf(status, sizeof status, "%s", app_link_summary());
         ui_text(UI_MARGIN, UI_FOOTER_Y - 34, status,
@@ -188,8 +236,18 @@ void scr_menu(void)
                  g_link.up ? app_wifi_state_text(g_link.wifi_state) : "-");
         ui_text(UI_MARGIN, UI_FOOTER_Y - 22, status, C_MUTED);
 
-        ui_softkeys("Quit", "", "", "", "Open");
+        ui_softkeys("Quit", "", "", upd && upd_offered[0] ? "Update" : "", "Open");
         ui_end_frame();
+
+        /* A new update: show the box over the menu (once per version). */
+        if (upd && !upd_offered[0]) {
+            if (update_box()) {
+                scr_update_run(true);
+                if (g_quit)
+                    return;
+            }
+            continue;
+        }
 
         /* Redraw if an update becomes ready while the menu is open. */
         uint8_t k;
@@ -220,6 +278,13 @@ void scr_menu(void)
         case sk_4: pick = 3; break;
         case sk_5: pick = 4; break;
         case sk_6: pick = 5; break;
+        case sk_Trace:               /* "Update" soft key */
+            if (upd && upd_offered[0] && update_box()) {
+                scr_update_run(true);
+                if (g_quit)
+                    return;
+            }
+            continue;
         default:
             break;
         }
@@ -234,9 +299,9 @@ void scr_menu(void)
         case 2: scr_networks();    break;
         case 3: scr_settings();    break;
         case 4: scr_info();        break;
-        case MENU_UPDATE: scr_update(); break;
         default: return;
         }
+        check = true;
         if (g_quit)
             return;
     }

@@ -1,7 +1,15 @@
-// Self-registration: the calculator sends its name and the owner's setup
-// PIN, and gets its own device token back immediately. No website.
+// Self-registration: the calculator sends its name, and its ESP32 proves it
+// belongs to the owner, then gets its own device token back immediately.
+// No website, no code to type.
 //
-// Security (the firmware and gateway URL are public, so the PIN is what
+// Proof, either of:
+// - the enrollment key (ENROLL_KEY secret, 64 hex). The owner's own firmware
+//   builds carry it (backend/.enroll-key, baked in at flash time and kept in
+//   NVS through factory resets). It is never in the public repo or release
+//   images, so the user only picks Wi-Fi and a name.
+// - the owner's 8-digit setup PIN (fallback for an ESP32 without the key).
+//
+// Security (the firmware and gateway URL are public, so the key/PIN is what
 // keeps strangers out):
 // - 8-digit PIN, compared in constant time, stored in D1 (settings), shown
 //   and changeable only on the admin dashboard.
@@ -46,6 +54,7 @@ function sameText(a, b) {
 export async function register(body, store, env, ip, now = Date.now()) {
   const id = String(body?.device_id || '');
   const pin = String(body?.pin ?? '').replace(/\D/g, '');
+  const key = String(body?.key ?? '').trim().toLowerCase();
   const name = clean(body?.name, 32);
   if (!DEVICE_ID.test(id)) throw new GatewayError('bad_request', 'Bad device id.');
   if (!name) throw new GatewayError('bad_request', 'Give the calculator a name.');
@@ -55,12 +64,21 @@ export async function register(body, store, env, ip, now = Date.now()) {
   const f = await store.fails([ipKey, 'global'], hour);
   const wait = 60 - Math.floor((now % 3600000) / 60000);
   if ((f[ipKey] ?? 0) >= IP_FAILS || (f.global ?? 0) >= GLOBAL_FAILS) {
-    throw new GatewayError('rate_limited', `Too many wrong PINs. Try again in ${wait} min.`,
+    throw new GatewayError('rate_limited', `Too many failed setups. Try again in ${wait} min.`,
       { retryAfter: wait * 60 });
   }
 
-  const want = await setupPin(store);
-  if (pin.length !== PIN_LEN || !sameText(pin, want)) {
+  if (key) {
+    const enroll = String(env.ENROLL_KEY ?? '').trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(enroll) || !sameText(key, enroll)) {
+      await store.addFail([ipKey, 'global'], hour);
+      throw new GatewayError('auth', enroll
+        ? 'This ESP32\'s server key does not match. Use the setup PIN, or flash it again.'
+        : 'This server has no enrollment key. Use the setup PIN.');
+    }
+  } else if (!pin) {
+    throw new GatewayError('auth', 'Enter the setup PIN.');
+  } else if (pin.length !== PIN_LEN || !sameText(pin, await setupPin(store))) {
     await store.addFail([ipKey, 'global'], hour);
     const left = IP_FAILS - (f[ipKey] ?? 0) - 1;
     throw new GatewayError('auth', left > 0
@@ -68,8 +86,14 @@ export async function register(body, store, env, ip, now = Date.now()) {
       : `Wrong setup PIN. Locked for ${wait} min.`);
   }
 
-  const max = Number(env.MAX_DEVICES) || 10;
   const existing = await store.device(id);
+  if (existing?.status === 'blocked') {
+    throw new GatewayError('blocked', 'This calculator was blocked by the server owner.');
+  }
+  if (await store.nameTaken(name, id)) {
+    throw new GatewayError('name_taken', `"${name}" is already used by another calculator. Pick another name.`);
+  }
+  const max = Number(env.MAX_DEVICES) || 10;
   if (!(existing?.status === 'active') && (await store.countActive()) >= max) {
     throw new GatewayError('quota', `This server already has ${max} calculators. Remove one on the dashboard.`);
   }

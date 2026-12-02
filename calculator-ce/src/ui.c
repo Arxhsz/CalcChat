@@ -47,10 +47,26 @@ void ui_set_theme(uint8_t theme)
         gfx_palette[i] = p[i];
 }
 
+/* Text is drawn on a fixed UI_CHAR_W grid. Each glyph is centred in its
+ * cell using its natural width, so narrow letters (l, i, !) don't leave a
+ * gap on one side ("Cal cChat"). */
+static uint8_t glyph_w[0x7F - 0x20];
+static uint8_t text_scale = 1;
+
+void ui_text_scale(uint8_t s)
+{
+    gfx_SetTextScale(s, s);
+    text_scale = s;
+}
+
 void ui_init(uint8_t theme)
 {
     gfx_Begin();
     ui_set_theme(theme);
+    ui_text_scale(1);
+    gfx_SetMonospaceFont(0);
+    for (uint8_t c = 0x20; c < 0x7F; c++)
+        glyph_w[c - 0x20] = (uint8_t)gfx_GetCharWidth((char)c);
     gfx_SetMonospaceFont(UI_CHAR_W);
     gfx_SetTextTransparentColor(0);
     gfx_SetTextBGColor(0);
@@ -77,12 +93,15 @@ void ui_end_frame(void)
 
 void ui_text_n(int x, int y, const char *s, uint16_t n, uint8_t color)
 {
+    int cell = UI_CHAR_W * text_scale;
     gfx_SetTextFGColor(color);
-    gfx_SetTextXY(x, y);
-    for (uint16_t i = 0; i < n && s[i]; i++) {
+    for (uint16_t i = 0; i < n && s[i]; i++, x += cell) {
         char c = s[i];
         if (c < 0x20 || c > 0x7E)
             c = '?';
+        uint8_t w = glyph_w[c - 0x20];
+        int pad = w < UI_CHAR_W ? (UI_CHAR_W - w) / 2 * text_scale : 0;
+        gfx_SetTextXY(x + pad, y);
         gfx_PrintChar(c);
     }
 }
@@ -370,21 +389,35 @@ void ui_message(const char *title, const char *body)
 
 bool ui_confirm(const char *title, const char *body)
 {
+    return ui_confirm_ex(title, body, "[enter] Yes  [clear] No");
+}
+
+/* Dialog box over the current screen; [enter]/[graph] = yes,
+ * [clear]/[y=] = no. `keys` is the hint line, e.g. "[enter] Install". */
+bool ui_confirm_ex(const char *title, const char *body, const char *keys)
+{
+    return ui_ask3(title, body, keys, false) == UI_YES;
+}
+
+/* Like ui_confirm_ex; with `del_key`, [del] answers UI_THIRD too. */
+uint8_t ui_ask3(const char *title, const char *body, const char *keys, bool del_key)
+{
     int by;
     uint16_t lines;
 
     begin_overlay();
     dialog_box(title, body, &by, &lines);
-    ui_text_center(by + lines * UI_LINE_H + 2, "[enter] Yes  [clear] No",
-                   C_MUTED);
+    ui_text_center(by + lines * UI_LINE_H + 2, keys, C_MUTED);
     gfx_SwapDraw();
 
     for (;;) {
         uint8_t k = ui_wait_key();
         if (k == sk_Enter || k == sk_Graph)
-            return true;
+            return UI_YES;
         if (k == sk_Clear || k == sk_Yequ)
-            return false;
+            return UI_NO;
+        if (del_key && k == sk_Del)
+            return UI_THIRD;
     }
 }
 
@@ -399,9 +432,14 @@ bool ui_prompt_text_ex(const char *title, const char *label, char *buf,
 {
     textfield_t tf;
     bool show = !masked;
+    char start[64];
 
+    /* tf_init clears the buffer: keep the starting text (e.g. a name). */
+    strncpy(start, buf, sizeof start - 1);
+    start[sizeof start - 1] = '\0';
     tf_init(&tf, buf, cap);
-    tf_set(&tf, buf);
+    tf_set(&tf, start);
+    memset(start, 0, sizeof start);
     tf.masked = masked;
     tf.mode = mode;
 

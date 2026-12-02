@@ -54,7 +54,7 @@ void help() {
         "  wifi add \"<ssid>\" <pass>   save + connect (quote SSIDs with spaces)\n"
         "  wifi forget <n>            remove saved network n\n"
         "  wifi scan                  list nearby networks\n"
-        "  pair                       pair with the gateway (shows a code)\n"
+        "  pair <name> [setup PIN]    register with the gateway (key or PIN)\n"
         "  pair forget                delete this device's token\n"
         "  gw                         gateway settings\n"
         "  gw url <https://...>       set gateway URL\n"
@@ -110,11 +110,11 @@ void command(const String &raw) {
             Serial.printf("  %4d dBm  %s  %s\n", WifiMgr::scanRssi(i),
                           WifiMgr::scanSecure(i) ? "WPA " : "open", WifiMgr::scanSsid(i).c_str());
         if (!WifiMgr::scanCount()) Serial.println("  no networks (2.4 GHz only)");
-    } else if (cmd == "pair" && n == 1) {
+    } else if (cmd == "pair" && n >= 2 && a[1] != "forget") {
         if (!WifiMgr::connected()) { Serial.println("connect Wi-Fi first"); return; }
-        Gateway::pairStart();
+        Gateway::pairRegister(a[1], n >= 3 ? a[2] : "");   // pair <name> [setup PIN]
         pairWatching = true;
-        Serial.println("requesting a code...");
+        Serial.println("registering...");
     } else if (cmd == "pair" && a[1] == "forget") {
         Gateway::pairForget();
         Serial.println("token deleted");
@@ -206,9 +206,7 @@ void feed(char c) {
 void loop() {
     if (pairWatching && Gateway::pairState() != lastPair) {
         lastPair = Gateway::pairState();
-        if (lastPair == CC_PAIR_WAITING)
-            Serial.printf("pair code: %s  (approve it on the dashboard)\n", Gateway::pairCode().c_str());
-        else if (lastPair == CC_PAIR_PAIRED || lastPair == CC_PAIR_FAILED)
+        if (lastPair == CC_PAIR_PAIRED || lastPair == CC_PAIR_FAILED)
             Serial.printf("pair: %s\n", Gateway::pairMessage().c_str());
         if (lastPair == CC_PAIR_PAIRED || lastPair == CC_PAIR_FAILED || lastPair == CC_PAIR_NONE)
             pairWatching = false, lastPair = 0xFF;

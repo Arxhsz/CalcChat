@@ -53,7 +53,7 @@ The response type is `TYPE | 0x80` with the same `SEQ`. Any request may instead 
 | 0x13 | NET_FORGET | u8 index | — |
 | 0x14 | *(retired)* | was NET_PROVISION (phone hotspot); answers UNKNOWN_TYPE | |
 | 0x15 | NET_CONNECT | lstr ssid, lstr password | — (connection runs in the background; poll NET_STATUS) |
-| 0x16 | PAIR | u8 action: 0 status, 1 start, 2 cancel, 3 forget token | u8 pair_state, str code, str device_name, str message |
+| 0x16 | PAIR | u8 action: 0 status, 1 start, 2 cancel, 3 forget token, 4 register (+ lstr name, lstr PIN; empty PIN = use the ESP32's enrollment key) | u8 pair_state, str code, str device_name, str message, u8 flags (0x01 has the enrollment key: setup needs only a name; 0x02 removed by the server owner: show Rejoin; 0x04 blocked; 0x08 the last register failed because the name is taken) |
 | 0x20 | CHAT_LIST | u8 page | u8 total, u8 page, u8 count, count × { u16 id, lstr title } |
 | 0x21 | CHAT_READ | u16 id, u16 offset | u16 total, u16 offset, data… |
 | 0x22 | CHAT_RENAME | u16 id, lstr title | — |
@@ -63,7 +63,7 @@ The response type is `TYPE | 0x80` with the same `SEQ`. Any request may instead 
 | 0x32 | CANCEL | — | — |
 | 0x40 | SETTING_GET | u8 key | u8 key, text value |
 | 0x41 | SETTING_SET | u8 key, text value | u8 key, text value (as stored) |
-| 0x50 | FW_STATUS | u8 action: 0 status, 1 check gateway, 2 install | u8 fw_state, u8 percent, str current, str available, str message |
+| 0x50 | FW_STATUS | u8 action: 0 status, 1 check gateway, 2 install, 3 skip this version (automatic checks stop offering it; a manual check still does) | u8 fw_state, u8 percent, str current, str available, str message |
 | 0x52 | FW_BEGIN | u32 size, 32 B SHA-256 | — (starts a link upload into the inactive OTA slot) |
 | 0x53 | FW_DATA | u32 offset, ≤ 512 data bytes | u32 bytes written (a repeated block is accepted and ignored) |
 | 0x54 | FW_END | — | — (verifies SHA-256, activates, reboots after replying) |

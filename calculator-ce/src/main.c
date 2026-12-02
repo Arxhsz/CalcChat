@@ -13,9 +13,15 @@ int main(void)
     ui_init(g_cfg.theme);
 
     if (scr_startup()) {
-        /* First run (or after a factory reset): set up before the menu. */
-        if (g_link.up && !pair_is_done())
-            scr_setup(true);
+        /* First run (or after a factory reset): set up before the menu.
+         * Removed or blocked by the server owner: the Rejoin screen. */
+        pair_info_t p;
+        if (g_link.up && pair_info(&p) && p.state != CC_PAIR_PAIRED) {
+            if (p.flags & (CC_PAIR_FLAG_REMOVED | CC_PAIR_FLAG_BLOCKED))
+                scr_rejoin();
+            else
+                scr_setup(true);
+        }
         scr_menu();
     }
 

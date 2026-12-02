@@ -29,6 +29,7 @@ void build(std::string &out) {
     out.clear();
     add("Firmware", "%s (%s%s)", FW_VERSION, Ota::runningSlot(),
         Ota::runningUnconfirmed() ? ", trial" : "");
+    if (Settings::calcApp().length()) add("Calc app", "%s", Settings::calcApp().c_str());
     add("Chip", "%s rev %u", ESP.getChipModel(), (unsigned)ESP.getChipRevision());
     add("Flash", "%u KB", (unsigned)(ESP.getFlashChipSize() / 1024));
     add("PSRAM", "%s", psramFound() ? (String(ESP.getPsramSize() / 1024) + " KB").c_str() : "none/disabled");

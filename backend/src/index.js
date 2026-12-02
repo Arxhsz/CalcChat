@@ -1,14 +1,13 @@
 // CalcChat AI gateway (Cloudflare Worker).
-// Calculators authenticate with their own device token (from pairing);
+// Calculators authenticate with their own device token (from self-registration);
 // provider keys never leave the Worker. See docs/gateway-api.md.
 
-import { approveByCode, deviceAction, overview } from './admin.js';
+import { deviceAction, overview } from './admin.js';
 import { authenticate, isAdmin } from './auth.js';
 import { chatResponse, validateChat } from './chat.js';
 import { LIMITS, VERSION, loadConfig } from './config.js';
 import { GatewayError, errorResponse } from './errors.js';
 import * as firmware from './firmware.js';
-import { pairPoll, pairStart } from './pairing.js';
 import { newPin, register, setupPin } from './register.js';
 import { allow } from './ratelimit.js';
 import { Store } from './store.js';
@@ -84,13 +83,14 @@ async function route(request, env, deps) {
       return json({ ok: true, version: VERSION, db: !!store });
     }
 
-    // Dashboard page (static asset). Its data needs the admin token.
+    // The dashboard is its own Worker (calcchat-admin) behind Cloudflare
+    // Access; this gateway only keeps the token-protected admin API.
     if ((path === '/' || path === '/admin') && request.method === 'GET') {
-      if (!env.ASSETS) throw new GatewayError('not_found', 'Dashboard not deployed.');
-      return await env.ASSETS.fetch(new Request(new URL('/admin.html', url), request));
+      return new Response('CalcChat gateway. The owner dashboard is the calcchat-admin Worker.\n',
+        { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
 
-    // --- self-registration (name + setup PIN, no token yet) --------------
+    // --- self-registration (name + enrollment key or setup PIN) ----------
     if (path === '/v1/pair/register') {
       if (request.method !== 'POST') throw new GatewayError('not_found', 'Not found.');
       const ip = request.headers.get('cf-connecting-ip') || 'local';
@@ -100,20 +100,6 @@ async function route(request, env, deps) {
           { retryAfter: rl.retryAfter });
       }
       return json(await register(await readJson(request), needStore(store), env, ip, now));
-    }
-
-    // --- pairing (no token yet) ------------------------------------------
-    if (path === '/v1/pair/start' || path === '/v1/pair/poll') {
-      if (request.method !== 'POST') throw new GatewayError('not_found', 'Not found.');
-      const ip = request.headers.get('cf-connecting-ip') || 'local';
-      const rl = allow(`pair:${ip}`, path.endsWith('start') ? 5 : 40, now);
-      if (!rl.ok) {
-        throw new GatewayError('rate_limited', `Too many requests. Wait ${rl.retryAfter}s.`,
-          { retryAfter: rl.retryAfter });
-      }
-      const body = await readJson(request);
-      const s = needStore(store);
-      return json(path.endsWith('start') ? await pairStart(body, s, now) : await pairPoll(body, s, now));
     }
 
     // --- admin -----------------------------------------------------------
@@ -131,9 +117,6 @@ async function route(request, env, deps) {
         await s.putSetting('setup_pin', pin);
         return json({ pin });
       }
-      if (path === '/v1/admin/pair' && request.method === 'POST') {
-        return json(await approveByCode(s, await readJson(request), now));
-      }
       const m = /^\/v1\/admin\/devices\/([0-9a-f]{32})\/([a-z]+)$/.exec(path);
       if (m && request.method === 'POST') {
         const body = await readJson(request, { optional: true });
@@ -148,7 +131,7 @@ async function route(request, env, deps) {
     if (!known) throw new GatewayError('not_found', 'Not found.');
 
     const device = await authenticate(request, env, store);
-    if (!device) throw new GatewayError('auth', 'Device not authorised. Pair it again.');
+    if (!device) throw new GatewayError('auth', 'Device not authorised. Set it up again on the calculator.');
 
     if (path === '/v1/firmware/latest' && request.method === 'GET') {
       return json(await firmware.latest(env, url.searchParams.get('variant') || 'calc', fetchFn));

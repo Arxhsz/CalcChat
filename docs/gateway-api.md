@@ -10,21 +10,28 @@ Device endpoints need `Authorization: Bearer <device token>`. Paired calculators
 
 Exempt: `/v1/health`, `/v1/pair/*`, and `/admin` (the page; its API needs the admin token). Static tokens use the Worker secret `DEVICE_TOKENS` (`name:token,name:token`).
 
-## Pairing (no token yet)
+## Self-registration (no token yet)
 
-A calculator gets its own device token by pairing. Nothing secret is ever typed on the calculator.
+Setup happens entirely on the calculator: Wi-Fi, then a name. The ESP32 then
+registers itself and gets its own device token. Nothing is typed on a website.
 
-1. `POST /v1/pair/start` `{"device_id": "<32 hex>", "model": "...", "firmware": "x.y.z"}` returns `{"code": "K7Q-4MD", "poll_secret": "<64 hex>", "expires_in": 600}`.
-   The calculator shows the code.
-2. The owner approves it on the dashboard (`/admin`) and names the calculator.
-3. `POST /v1/pair/poll` `{"device_id", "poll_secret"}` returns one of:
-   - `{"status": "pending"}`
-   - `{"status": "approved", "token", "name"}` (only once; the token is stored hashed after that)
-   - `{"status": "denied"}`
-   - `{"status": "expired"}`
-   - 404 if the secret is wrong.
+`POST /v1/pair/register` `{"device_id": "<32 hex>", "name": "Desk CE", "key": "<64 hex>", "model": "...", "firmware": "x.y.z"}`
+returns `{"token": "<64 hex>", "name": "Desk CE"}`. The token is stored hashed.
 
-Limits: 5 starts per minute per IP, 20 pending codes at once. Re-pairing a device replaces its old token when approved.
+Proof that the ESP32 belongs to the owner, one of:
+
+- `key`: the enrollment key (Worker secret `ENROLL_KEY`, kept in `backend/.enroll-key`).
+  Firmware built and flashed from the owner's computer has it baked in and keeps
+  it in NVS through factory resets and OTA updates. Public release images never
+  contain it (`scripts/release.sh` builds them with `CALCCHAT_PUBLIC_BUILD=1` and
+  checks).
+- `pin`: the owner's 8-digit setup PIN (dashboard), for an ESP32 without the key.
+
+Limits: wrong keys and wrong PINs count together, 5 per hour per address and 30
+per hour overall; past either, registration answers 429 until the hour ends.
+At most `MAX_DEVICES` active calculators. Setting up the same ESP32 again
+replaces its token. The old code-approval endpoints (`/v1/pair/start`,
+`/v1/pair/poll`, `/v1/admin/pair`) are gone.
 
 ## Firmware (device token)
 
@@ -36,8 +43,15 @@ Images are published with `npm run publish-fw -- <variant>` followed by `npm run
 ## Admin (ADMIN_TOKEN)
 
 - `GET /v1/admin/overview` returns devices, usage (7 days by day; today by device and by model), the last Groq rate-limit headers per model, Worker request counts, and the configured free-plan figures.
-- `POST /v1/admin/devices/<id>/approve|deny|revoke|rename|delete`. `approve` and `rename` take `{"name"}`.
-- `GET /admin` serves the dashboard page. The page asks for the admin token and keeps it only in that browser tab.
+- `POST /v1/admin/devices/<id>/kick|block|unblock|rename|delete`. `rename` takes `{"name"}`.
+  - `kick`: off the network. The calculator's next request gets 401 `removed`; the ESP32 drops its token and the calculator shows a Rejoin screen (it rejoins with its name).
+  - `block`: off the network and its registration is refused (403 `blocked`) until `unblock`.
+- `GET|POST /v1/admin/setup-pin`: show or replace the fallback setup PIN.
+- Names are unique, ignoring case, among calculators that are on the server or blocked: registering or renaming to a used name answers 409 `name_taken`.
+
+The owner dashboard is a separate Worker, `calcchat-admin` (`wrangler.admin.toml`, page in `admin-public/`),
+behind Cloudflare Access: you log in with Cloudflare, and it also checks the Access token itself
+(`src/access.js`, fails closed). It reaches this API over a Service Binding, adding the admin token itself.
 
 ## Usage accounting
 

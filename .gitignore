@@ -18,6 +18,7 @@ backend/.dev.vars
 backend/.wrangler/
 backend/.device-token
 backend/.admin-token
+backend/.enroll-key
 # staged OTA images (published with npm run publish-fw, not committed)
 backend/public/firmware/*
 !backend/public/firmware/.gitkeep
@@ -29,3 +30,8 @@ __pycache__/
 dist/
 calculator-se/obj/
 calculator-se/bin/
+tools/emu/live-run/
+tools/emu/shots/*.bmp
+tools/emu/shots/*.rom
+tools/emu/shots/*.log
+.claude/launch.json

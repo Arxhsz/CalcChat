@@ -16,6 +16,7 @@ uint8_t ui_key(void);                      /* wait, with heartbeat */
 uint8_t ui_poll(void);                     /* no wait */
 void ui_message(const char *title, const char *body);
 bool ui_confirm(const char *title, const char *body);
+void dialog(const char *title, const char *body, const char *k1, const char *k5);
 void ui_busy(const char *msg);
 /* Word-wrapped text in rows of 24 columns; returns rows used. */
 uint8_t ui_wrap(uint8_t y, uint8_t rows, const char *s);

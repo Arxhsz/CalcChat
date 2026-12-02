@@ -34,10 +34,16 @@ rm -rf "$DIST" && mkdir -p "$DIST"
 say "ESP32 firmware"
 VARIANTS=(calc bench)
 grep -q '^\[env:se\]' firmware/platformio.ini && VARIANTS+=(se)
+# Release images are public: build them WITHOUT the enrollment key, and
+# make sure it really isn't in there.
 for v in "${VARIANTS[@]}"; do
-  (cd firmware && "$PIO" run -e "$v" >/dev/null) || fail "firmware build $v"
+  (cd firmware && CALCCHAT_PUBLIC_BUILD=1 "$PIO" run -e "$v" >/dev/null) || fail "firmware build $v"
   cp "firmware/.pio/build/$v/firmware.bin" "$DIST/calcchat-$v-$VER.bin"
+  if [ -s backend/.enroll-key ] && grep -q "$(cat backend/.enroll-key)" "$DIST/calcchat-$v-$VER.bin"; then
+    fail "enrollment key found in the $v release image"
+  fi
 done
+
 
 say "Calculator apps"
 make -s -C calculator-ce >/dev/null || fail "CE app build"

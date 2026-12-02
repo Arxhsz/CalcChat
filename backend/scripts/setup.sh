@@ -64,6 +64,7 @@ DEVICE_TOKEN="${DEVICE_LINE#*:}"
 ensure_database
 say "Dashboard admin token"
 ensure_admin_token
+ensure_enroll_key
 
 # ---- deploy + secrets -----------------------------------------------------
 say "Deploying the Worker"
@@ -81,6 +82,7 @@ printf '%s' "$GROQ_KEY"    | npx wrangler secret put GROQ_API_KEY --env=""  >/de
 printf '%s' "$DEVICE_LINE" | npx wrangler secret put DEVICE_TOKENS --env="" >/dev/null
 echo "GROQ_API_KEY and DEVICE_TOKENS stored."
 put_admin_secret
+put_enroll_secret
 unset GROQ_KEY
 printf 'GATEWAY_URL=%s\n' "$URL" > .gateway-url
 

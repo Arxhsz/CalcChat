@@ -62,7 +62,7 @@ static void draw(const char *status, uint8_t color)
     ui_text(UI_MARGIN, y, "Connect this calculator's USB port to", C_MUTED);
     ui_text(UI_MARGIN, y + 12, "your Mac and open CalcChat Bridge.", C_MUTED);
     ui_text(UI_MARGIN, y + 30, "The Mac then talks straight to the", C_MUTED);
-    ui_text(UI_MARGIN, y + 42, "ESP32: status, Wi-Fi, pairing, updates.", C_MUTED);
+    ui_text(UI_MARGIN, y + 42, "ESP32: status, Wi-Fi, chats, updates.", C_MUTED);
 
     ui_text_center(y + 70, status, color);
 
