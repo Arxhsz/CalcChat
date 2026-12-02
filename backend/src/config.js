@@ -1,7 +1,7 @@
 // Gateway configuration from Worker vars/secrets. Model ids live in config
 // (wrangler.toml MODELS) because provider catalogues change often.
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.2.0';
 
 export const LIMITS = {
   maxMessages: 60,

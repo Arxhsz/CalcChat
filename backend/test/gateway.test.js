@@ -96,7 +96,36 @@ describe('sanitizer', () => {
   it('keeps dollar signs and simple LaTeX becomes calculator notation', () => {
     const s = new StreamSanitizer();
     const out = s.push('Costs $5. \\(\\frac{a}{b} \\cdot \\sqrt{x}\\)') + s.flush();
-    assert.equal(out, 'Costs $5. (a)/(b) *sqrt(x)');
+    assert.equal(out, 'Costs $5. a/b*sqrt(x)');
+  });
+
+  const LATEX = [
+    ['$\\lim_{x \\to 2} \\frac{x^2-4}{x-2} = 4$', 'lim(x->2) (x^2-4)/(x-2) = 4'],
+    ['\\sum_{k=1}^{n} k = \\frac{n(n+1)}{2}', 'sum(k=1 to n) k = (n(n+1))/2'],
+    ['\\int_0^1 x^{2}\\,dx = \\frac{1}{3}', 'integral(0 to 1) x^2 dx = 1/3'],
+    ['a_{n+1} = 2a_n, e^{2x}, x_{1}', 'a_(n+1) = 2a_n, e^(2x), x_1'],
+    ['\\frac{\\sqrt{x}}{2} and \\sin(\\theta) \\cdot 3', '(sqrt(x))/2 and sin(theta)*3'],
+    ['x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}', 'x = (-b +/- sqrt(b^2-4ac))/(2a)'],
+    ['Price $5 and $10, total $15.', 'Price $5 and $10, total $15.'],
+    ['Plain x^2 and snake_case words.', 'Plain x^2 and snake_case words.'],
+  ];
+
+  it('turns LaTeX limits, sums, integrals and sub/superscripts into calculator text', () => {
+    for (const [inp, want] of LATEX) {
+      const s = new StreamSanitizer();
+      assert.equal(s.push(inp) + s.flush(), want, inp);
+    }
+  });
+
+  it('gives the same result however the stream is chunked', () => {
+    for (const [inp, want] of LATEX) {
+      for (const n of [1, 2, 3, 5, 8, 13]) {
+        const s = new StreamSanitizer();
+        let out = '';
+        for (let i = 0; i < inp.length; i += n) out += s.push(inp.slice(i, i + n));
+        assert.equal(out + s.flush(), want, `${inp} in ${n}-char chunks`);
+      }
+    }
   });
 
   it('only ever emits printable ASCII and newlines', () => {

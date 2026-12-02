@@ -17,6 +17,10 @@ backend/node_modules/
 backend/.dev.vars
 backend/.wrangler/
 backend/.device-token
+backend/.admin-token
+# staged OTA images (published with npm run publish-fw, not committed)
+backend/public/firmware/*
+!backend/public/firmware/.gitkeep
 backend/.gateway-url
 backend/.dev.vars.tmp
 firmware/test/host/test_http_stream

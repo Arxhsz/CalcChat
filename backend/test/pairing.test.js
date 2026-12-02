@@ -1,0 +1,278 @@
+// Pairing, multi-device auth, usage accounting, admin API and firmware.
+import assert from 'node:assert/strict';
+import { beforeEach, describe, it } from 'node:test';
+
+import { handle } from '../src/index.js';
+import { rateLimitHeaders } from '../src/providers.js';
+import { resetLimits } from '../src/ratelimit.js';
+import { FakeD1 } from './helpers/d1.js';
+
+const ADMIN = 'admin-token-0123456789abcdefghijklmnop';
+const DEV_A = 'a'.repeat(32);
+const DEV_B = 'b'.repeat(32);
+
+function makeEnv(extra = {}) {
+  return {
+    DB: new FakeD1(),
+    ADMIN_TOKEN: ADMIN,
+    MOCK_ENABLED: '1',
+    MOCK_DELAY_MS: '0',
+    MODELS: JSON.stringify([{ id: 'mock', label: 'Mock', provider: 'mock' }]),
+    DEFAULT_MODEL: 'mock',
+    RATE_PER_MIN: '100',
+    FREE_LIMITS: '{"workers_requests_per_day": 100000}',
+    ...extra,
+  };
+}
+
+function call(env, path, { method = 'GET', body, token, now } = {}) {
+  const headers = { 'content-type': 'application/json' };
+  if (token) headers.authorization = `Bearer ${token}`;
+  const req = new Request(`https://gw.test${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const waits = [];
+  const ctx = { waitUntil: (p) => waits.push(p) };
+  return handle(req, env, { ctx, now }).then(async (res) => ({ res, waits }));
+}
+
+async function jsonOf(p) {
+  const { res, waits } = await p;
+  const text = await res.text();
+  await Promise.all(waits);
+  return { status: res.status, body: text ? JSON.parse(text.trim().split('\n').pop()) : null, text };
+}
+
+async function pair(env, id, name) {
+  const start = await jsonOf(call(env, '/v1/pair/start', {
+    method: 'POST', body: { device_id: id, model: 'esp32-s3', firmware: '0.2.0' },
+  }));
+  assert.equal(start.status, 200, start.text);
+  assert.match(start.body.code, /^[A-Z2-9]{3}-[A-Z2-9]{3}$/);
+  const poll = (s = start.body.poll_secret) => jsonOf(call(env, '/v1/pair/poll', {
+    method: 'POST', body: { device_id: id, poll_secret: s },
+  }));
+  assert.equal((await poll()).body.status, 'pending');
+  const ok = await jsonOf(call(env, `/v1/admin/devices/${id}/approve`, {
+    method: 'POST', token: ADMIN, body: { name },
+  }));
+  assert.equal(ok.status, 200, ok.text);
+  const got = await poll();
+  assert.equal(got.body.status, 'approved');
+  assert.equal(got.body.name, name);
+  assert.equal(got.body.token.length, 64);
+  // Collected once: the token is not handed out again.
+  assert.equal((await poll()).status, 404);
+  return got.body.token;
+}
+
+describe('pairing and multiple calculators', () => {
+  beforeEach(() => resetLimits());
+
+  it('pairs a device, which can then chat; usage is counted per device', async () => {
+    const env = makeEnv();
+    const tokA = await pair(env, DEV_A, 'Kitchen CE');
+    const tokB = await pair(env, DEV_B, 'School SE');
+    assert.notEqual(tokA, tokB);
+
+    for (const [tok, n] of [[tokA, 2], [tokB, 1]]) {
+      for (let i = 0; i < n; i++) {
+        const r = await jsonOf(call(env, '/v1/chat', {
+          method: 'POST', token: tok, body: { messages: [{ role: 'user', content: 'hi' }] },
+        }));
+        assert.equal(r.status, 200);
+        assert.match(r.text, /"type":"done"/);
+      }
+    }
+    const ov = await jsonOf(call(env, '/v1/admin/overview', { token: ADMIN }));
+    assert.equal(ov.status, 200);
+    const per = Object.fromEntries(ov.body.usage.byDevice.map((r) => [r.device, r.requests]));
+    assert.deepEqual(per, { [DEV_A]: 2, [DEV_B]: 1 });
+    assert.equal(ov.body.devices.find((d) => d.id === DEV_A).name, 'Kitchen CE');
+    assert.ok(ov.body.devices.find((d) => d.id === DEV_A).last_seen > 0);
+    assert.ok(ov.body.usage.worker[0].count >= 3);
+  });
+
+  it('never stores device tokens in plaintext after collection', async () => {
+    const env = makeEnv();
+    const tok = await pair(env, DEV_A, 'x');
+    const row = env.DB.db.prepare('SELECT * FROM devices WHERE id = ?').get(DEV_A);
+    assert.equal(row.token_once, null);
+    assert.notEqual(row.token_hash, tok);
+    assert.equal(row.token_hash.length, 64);
+  });
+
+  it('rejects a wrong poll secret and unknown devices', async () => {
+    const env = makeEnv();
+    await jsonOf(call(env, '/v1/pair/start', { method: 'POST', body: { device_id: DEV_A } }));
+    const bad = await jsonOf(call(env, '/v1/pair/poll', {
+      method: 'POST', body: { device_id: DEV_A, poll_secret: 'f'.repeat(64) },
+    }));
+    assert.equal(bad.status, 404);
+    const badId = await jsonOf(call(env, '/v1/pair/start', { method: 'POST', body: { device_id: 'nope' } }));
+    assert.equal(badId.status, 400);
+  });
+
+  it('expires codes and refuses approval after expiry', async () => {
+    const env = makeEnv();
+    const t0 = Date.now();
+    const s = await jsonOf(call(env, '/v1/pair/start', { method: 'POST', body: { device_id: DEV_A }, now: t0 }));
+    const later = t0 + 11 * 60000;
+    const p = await jsonOf(call(env, '/v1/pair/poll', {
+      method: 'POST', body: { device_id: DEV_A, poll_secret: s.body.poll_secret }, now: later,
+    }));
+    assert.equal(p.body.status, 'expired');
+    const a = await jsonOf(call(env, `/v1/admin/devices/${DEV_A}/approve`, {
+      method: 'POST', token: ADMIN, body: { name: 'x' }, now: later,
+    }));
+    assert.equal(a.status, 404);
+  });
+
+  it('deny tells the device; revoke stops a paired device', async () => {
+    const env = makeEnv();
+    const s = await jsonOf(call(env, '/v1/pair/start', { method: 'POST', body: { device_id: DEV_B } }));
+    await jsonOf(call(env, `/v1/admin/devices/${DEV_B}/deny`, { method: 'POST', token: ADMIN }));
+    const p = await jsonOf(call(env, '/v1/pair/poll', {
+      method: 'POST', body: { device_id: DEV_B, poll_secret: s.body.poll_secret },
+    }));
+    assert.equal(p.body.status, 'denied');
+
+    const tok = await pair(env, DEV_A, 'a');
+    assert.equal((await jsonOf(call(env, '/v1/models', { token: tok }))).status, 200);
+    await jsonOf(call(env, `/v1/admin/devices/${DEV_A}/revoke`, { method: 'POST', token: ADMIN }));
+    assert.equal((await jsonOf(call(env, '/v1/models', { token: tok }))).status, 401);
+  });
+
+  it('re-pairing replaces the old token', async () => {
+    const env = makeEnv();
+    const t1 = await pair(env, DEV_A, 'a');
+    const t2 = await pair(env, DEV_A, 'a2');
+    assert.equal((await jsonOf(call(env, '/v1/models', { token: t1 }))).status, 401);
+    assert.equal((await jsonOf(call(env, '/v1/models', { token: t2 }))).status, 200);
+  });
+
+  it('enforces the per-device daily limit', async () => {
+    const env = makeEnv({ DEVICE_DAILY_LIMIT: '2' });
+    const tok = await pair(env, DEV_A, 'a');
+    const send = () => jsonOf(call(env, '/v1/chat', {
+      method: 'POST', token: tok, body: { messages: [{ role: 'user', content: 'hi' }] },
+    }));
+    assert.equal((await send()).status, 200);
+    assert.equal((await send()).status, 200);
+    const third = await send();
+    assert.equal(third.status, 429);
+    assert.match(third.body.message, /Daily limit/);
+  });
+
+  it('admin API needs the admin token', async () => {
+    const env = makeEnv();
+    assert.equal((await jsonOf(call(env, '/v1/admin/overview'))).status, 401);
+    assert.equal((await jsonOf(call(env, '/v1/admin/overview', { token: 'x'.repeat(40) }))).status, 401);
+    const weak = makeEnv({ ADMIN_TOKEN: 'short' });
+    assert.equal((await jsonOf(call(weak, '/v1/admin/overview', { token: 'short' }))).status, 401);
+  });
+
+  it('static DEVICE_TOKENS still work alongside paired devices', async () => {
+    const env = makeEnv({ DEVICE_TOKENS: 'bench:bench-token-0123456789' });
+    const r = await jsonOf(call(env, '/v1/chat', {
+      method: 'POST', token: 'bench-token-0123456789',
+      body: { messages: [{ role: 'user', content: 'hi' }] },
+    }));
+    assert.equal(r.status, 200);
+    const ov = await jsonOf(call(env, '/v1/admin/overview', { token: ADMIN }));
+    assert.equal(ov.body.usage.byDevice[0].device, 'static:bench');
+  });
+});
+
+describe('provider limits', () => {
+  it('reads Groq-style rate limit headers', () => {
+    const h = new Headers({
+      'x-ratelimit-limit-requests': '1000',
+      'x-ratelimit-remaining-requests': '998',
+      'x-ratelimit-reset-requests': '2m52s',
+      'x-ratelimit-limit-tokens': '8000',
+      'x-ratelimit-remaining-tokens': '7400',
+      'x-ratelimit-reset-tokens': '4.5s',
+    });
+    assert.deepEqual(rateLimitHeaders(h, 'm'), {
+      model: 'm', limitRequests: 1000, remainingRequests: 998, resetRequests: '2m52s',
+      limitTokens: 8000, remainingTokens: 7400, resetTokens: '4.5s',
+    });
+    assert.equal(rateLimitHeaders(new Headers(), 'm'), null);
+  });
+
+  it('records limits and token usage from a streamed Groq reply', async () => {
+    resetLimits();
+    const env = makeEnv({
+      GROQ_API_KEY: 'gsk_test',
+      MODELS: JSON.stringify([{ id: 'fast', label: 'Groq', provider: 'groq', model: 'g-small' }]),
+      DEFAULT_MODEL: 'fast',
+      DEVICE_TOKENS: 'bench:bench-token-0123456789',
+    });
+    let sentBody = null;
+    const fetchFn = async (url, init) => {
+      sentBody = JSON.parse(init.body);
+      const sse = [
+        { choices: [{ delta: { content: 'Hi' } }] },
+        { choices: [{ delta: {}, finish_reason: 'stop' }], x_groq: { usage: { prompt_tokens: 12, completion_tokens: 3 } } },
+      ].map((e) => `data: ${JSON.stringify(e)}\n\n`).join('') + 'data: [DONE]\n\n';
+      return new Response(sse, {
+        headers: {
+          'content-type': 'text/event-stream',
+          'x-ratelimit-limit-requests': '1000', 'x-ratelimit-remaining-requests': '999',
+          'x-ratelimit-limit-tokens': '8000', 'x-ratelimit-remaining-tokens': '7985',
+        },
+      });
+    };
+    const req = new Request('https://gw.test/v1/chat', {
+      method: 'POST',
+      headers: { authorization: 'Bearer bench-token-0123456789', 'content-type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    const waits = [];
+    const res = await handle(req, env, { fetch: fetchFn, ctx: { waitUntil: (p) => waits.push(p) } });
+    assert.match(await res.text(), /"done"/);
+    await Promise.all(waits);
+    assert.deepEqual(sentBody.stream_options, { include_usage: true });
+    const lim = env.DB.db.prepare('SELECT * FROM provider_limits').get();
+    assert.equal(lim.remaining_requests, 999);
+    assert.equal(lim.limit_tokens, 8000);
+    const u = env.DB.db.prepare('SELECT * FROM usage').get();
+    assert.equal(u.prompt_tokens, 12);
+    assert.equal(u.completion_tokens, 3);
+  });
+});
+
+describe('firmware', () => {
+  const manifest = {
+    calc: { version: '0.2.0', size: 4, sha256: 'ab'.repeat(32), file: 'calcchat-calc-0.2.0.bin' },
+  };
+  const assets = {
+    fetch: async (u) => {
+      const p = new URL(typeof u === 'string' ? u : u.url).pathname;
+      if (p === '/firmware/manifest.json') return Response.json(manifest);
+      if (p === '/firmware/calcchat-calc-0.2.0.bin') {
+        return new Response(new Uint8Array([1, 2, 3, 4]), { headers: { 'content-length': '4' } });
+      }
+      return new Response('nf', { status: 404 });
+    },
+  };
+
+  it('serves the manifest and image only to authenticated devices', async () => {
+    resetLimits();
+    const env = makeEnv({ ASSETS: assets, DEVICE_TOKENS: 'bench:bench-token-0123456789' });
+    assert.equal((await jsonOf(call(env, '/v1/firmware/latest?variant=calc'))).status, 401);
+    const m = await jsonOf(call(env, '/v1/firmware/latest?variant=calc', { token: 'bench-token-0123456789' }));
+    assert.equal(m.status, 200);
+    assert.equal(m.body.path, '/v1/firmware/image/calcchat-calc-0.2.0.bin');
+    const none = await jsonOf(call(env, '/v1/firmware/latest?variant=se', { token: 'bench-token-0123456789' }));
+    assert.equal(none.status, 404);
+    const { res } = await call(env, m.body.path, { token: 'bench-token-0123456789' });
+    assert.equal(res.status, 200);
+    assert.deepEqual([...new Uint8Array(await res.arrayBuffer())], [1, 2, 3, 4]);
+    const evil = await jsonOf(call(env, '/v1/firmware/image/..%2Fadmin.html', { token: 'bench-token-0123456789' }));
+    assert.equal(evil.status, 404);
+  });
+});

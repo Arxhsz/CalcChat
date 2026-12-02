@@ -1,6 +1,6 @@
 {
   "name": "calcchat-gateway",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "CalcChat AI gateway (Cloudflare Worker) between the ESP32 and free AI providers",
   "author": "Arxhsz",
@@ -8,12 +8,15 @@
   "type": "module",
   "scripts": {
     "test": "node --test test/*.test.js",
-    "dev": "wrangler dev --env dev --port 8790 --ip 127.0.0.1",
+    "dev": "wrangler d1 migrations apply calcchat-dev --local --env dev >/dev/null && wrangler dev --env dev --port 8790 --ip 127.0.0.1",
     "deploy": "wrangler deploy --env=\"\"",
     "token": "node scripts/new-device-token.mjs",
     "check-models": "node scripts/check-models.mjs",
     "try": "node scripts/try-chat.mjs",
-    "chat": "node scripts/chat.mjs"
+    "chat": "node scripts/chat.mjs",
+    "upgrade": "bash scripts/upgrade.sh",
+    "publish-fw": "node scripts/publish-firmware.mjs",
+    "db:local": "wrangler d1 migrations apply calcchat-dev --local --env dev"
   },
   "devDependencies": {
     "wrangler": "4.162.0"

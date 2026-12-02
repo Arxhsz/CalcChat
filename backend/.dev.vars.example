@@ -5,3 +5,6 @@ DEVICE_TOKENS=bench:REPLACE_WITH_GENERATED_TOKEN
 # Only needed to try real providers locally (`npm run dev` uses the mock).
 # GROQ_API_KEY=
 # GEMINI_API_KEY=
+
+# Dashboard (http://127.0.0.1:8790/admin) needs an admin token of 24+ chars:
+# ADMIN_TOKEN=

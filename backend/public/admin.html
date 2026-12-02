@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>CalcChat Gateway</title>
+<style>
+:root {
+  --bg: #f4f7f8; --panel: #ffffff; --text: #101416; --muted: #5b6b75;
+  --border: #d3dce1; --accent: #0e8f64; --accent-bg: #d4f3e6; --warn: #a86b00;
+  --warn-bg: #fdf0d5; --err: #c62828; --err-bg: #fde4e4; --bar: #0e8f64;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #101416; --panel: #182024; --text: #f1f5f9; --muted: #8a9aa5;
+    --border: #2a363e; --accent: #6ee7b7; --accent-bg: #1e332d; --warn: #fbbf24;
+    --warn-bg: #3a2e12; --err: #f87171; --err-bg: #3b1d1d; --bar: #6ee7b7;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 1100px; margin: 0 auto; padding: 20px 16px 48px; }
+header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 20px; }
+h1 { font-size: 22px; margin: 0; font-weight: 600; }
+h1 span { color: var(--accent); }
+h2 { font-size: 16px; margin: 0 0 12px; font-weight: 600; }
+.muted { color: var(--muted); }
+.small { font-size: 13px; }
+section { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+.grid { display: grid; gap: 16px; margin-bottom: 16px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.grid > section { margin-bottom: 0; }
+input, button { font: inherit; color: inherit; }
+input { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; min-width: 0; }
+button { background: transparent; border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+button.danger:hover { border-color: var(--err); color: var(--err); }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+th { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
+tr:last-child td { border-bottom: none; }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.tablewrap { overflow-x: auto; }
+.pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+.pill.active { background: var(--accent-bg); color: var(--accent); }
+.pill.pending { background: var(--warn-bg); color: var(--warn); }
+.pill.revoked, .pill.denied { background: var(--err-bg); color: var(--err); }
+.pair { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px; border: 1px solid var(--warn); border-radius: 10px; background: var(--warn-bg); margin-bottom: 10px; }
+.code { font: 600 26px/1 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .08em; }
+.meter { height: 8px; background: var(--bg); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; margin: 6px 0 2px; }
+.meter > div { height: 100%; background: var(--bar); }
+.meter.hot > div { background: var(--warn); }
+.meter.full > div { background: var(--err); }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.kpi { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 12px 16px; }
+.kpi b { display: block; font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.bars { display: flex; align-items: flex-end; gap: 8px; height: 120px; padding-top: 8px; }
+.bars .col { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; height: 100%; justify-content: flex-end; }
+.bars .b { width: 100%; max-width: 48px; background: var(--bar); border-radius: 4px 4px 0 0; min-height: 2px; }
+.bars .l { font-size: 11px; color: var(--muted); }
+#login { max-width: 420px; margin: 12vh auto; }
+#login input { width: 100%; margin: 8px 0 12px; }
+.err { color: var(--err); }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.empty { color: var(--muted); padding: 8px 0; }
+</style>
+</head>
+<body>
+<main>
+  <section id="login" hidden>
+    <h1>Calc<span>Chat</span> gateway</h1>
+    <p class="muted small">Paste the admin token from <code>backend/.admin-token</code>. It is kept only in this browser tab.</p>
+    <form id="loginForm">
+      <input id="token" type="password" autocomplete="off" placeholder="Admin token" aria-label="Admin token">
+      <button class="primary" type="submit">Open dashboard</button>
+      <p id="loginErr" class="err small"></p>
+    </form>
+  </section>
+
+  <div id="app" hidden>
+    <header>
+      <h1>Calc<span>Chat</span> gateway</h1>
+      <div class="row">
+        <span id="updated" class="muted small"></span>
+        <button id="refresh">Refresh</button>
+        <button id="logout">Lock</button>
+      </div>
+    </header>
+
+    <div id="pending"></div>
+
+    <div class="kpis" id="kpis"></div>
+
+    <div class="grid">
+      <section>
+        <h2>Provider limits</h2>
+        <div id="limits"></div>
+      </section>
+      <section>
+        <h2>Last 7 days</h2>
+        <div id="chart"></div>
+      </section>
+    </div>
+
+    <section>
+      <h2>Calculators</h2>
+      <div class="tablewrap" id="devices"></div>
+    </section>
+
+    <section>
+      <h2>Today by model</h2>
+      <div class="tablewrap" id="models"></div>
+    </section>
+
+    <p class="muted small">Counts are kept by this gateway (UTC days). Groq figures are the
+      live numbers Groq returns with each reply. Cloudflare and other limits come from the
+      <code>FREE_LIMITS</code> setting in <code>wrangler.toml</code>; check them against your accounts.</p>
+  </div>
+</main>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const KEY = 'calcchat-admin';
+  let token = '';
+  try { token = sessionStorage.getItem(KEY) || ''; } catch {}
+  let data = null;
+  let timer = null;
+
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const fmt = (n) => (n === null || n === undefined) ? '-' : Number(n).toLocaleString();
+  const ago = (t) => {
+    if (!t) return 'never';
+    const s = Math.round((Date.now() - t) / 1000);
+    if (s < 60) return 'just now';
+    if (s < 3600) return `${Math.round(s / 60)} min ago`;
+    if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+    return `${Math.round(s / 86400)} d ago`;
+  };
+  const meter = (used, limit) => {
+    if (!limit) return '';
+    const p = Math.min(100, Math.round(used * 100 / limit));
+    const cls = p >= 95 ? 'full' : p >= 75 ? 'hot' : '';
+    return `<div class="meter ${cls}" role="meter" aria-valuenow="${p}" aria-valuemin="0" aria-valuemax="100"><div style="width:${p}%"></div></div>`;
+  };
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      ...opts,
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 401) { lock('Token not accepted.'); throw new Error('auth'); }
+    if (!res.ok) throw new Error(body.message || `HTTP ${res.status}`);
+    return body;
+  }
+
+  function lock(msg = '') {
+    token = '';
+    try { sessionStorage.removeItem(KEY); } catch {}
+    clearInterval(timer);
+    $('app').hidden = true;
+    $('login').hidden = false;
+    $('loginErr').textContent = msg;
+  }
+
+  async function load() {
+    try {
+      data = await api('/v1/admin/overview');
+      render();
+      $('updated').textContent = `Updated ${new Date().toLocaleTimeString()}`;
+    } catch (e) {
+      if (e.message !== 'auth') $('updated').textContent = `Refresh failed: ${e.message}`;
+    }
+  }
+
+  function render() {
+    const d = data;
+    const fl = d.free_limits || {};
+    const reqToday = d.usage.byModel.reduce((a, r) => a + r.requests, 0);
+    const errToday = d.usage.byModel.reduce((a, r) => a + r.errors, 0);
+    const tokToday = d.usage.byModel.reduce((a, r) => a + r.prompt_tokens + r.completion_tokens, 0);
+    const workerToday = d.usage.worker.at(-1)?.day === new Date(d.now).toISOString().slice(0, 10)
+      ? d.usage.worker.at(-1).count : 0;
+    const active = d.devices.filter((x) => x.status === 'active').length;
+
+    // Pending pairing requests.
+    const pend = d.devices.filter((x) => x.code && x.code_expires > Date.now());
+    $('pending').innerHTML = pend.length ? `<section><h2>Pairing requests</h2>${pend.map((x) => `
+      <div class="pair">
+        <div><div class="code">${esc(x.code)}</div>
+          <div class="small muted">${esc(x.hw_model || 'ESP32')} · fw ${esc(x.firmware || '?')} ·
+          expires in ${Math.max(0, Math.round((x.code_expires - Date.now()) / 60000))} min
+          ${x.status === 'active' ? ` · re-pair of <b>${esc(x.name)}</b>` : ''}</div></div>
+        <div class="row" style="margin-left:auto">
+          <input data-name="${x.id}" placeholder="Name, e.g. My CE" value="${esc(x.name)}" maxlength="32" aria-label="Calculator name">
+          <button class="primary" data-act="approve" data-id="${x.id}">Approve</button>
+          <button class="danger" data-act="deny" data-id="${x.id}">Deny</button>
+        </div>
+      </div>`).join('')}
+      <p class="small muted">Only approve a code that is showing on your own calculator right now.</p></section>` : '';
+
+    // KPIs.
+    $('kpis').innerHTML = [
+      ['AI requests today', fmt(reqToday)],
+      ['Errors today', fmt(errToday)],
+      ['Tokens today', fmt(tokToday)],
+      ['Calculators', `${active}`],
+      ['Worker requests today', `${fmt(workerToday)}${fl.workers_requests_per_day ? ` <span class="small muted">/ ${fmt(fl.workers_requests_per_day)}</span>` : ''}`],
+    ].map(([k, v]) => `<div class="kpi"><span class="small muted">${k}</span><b>${v}</b></div>`).join('');
+
+    // Provider limits.
+    const lim = d.usage.limits;
+    let h = '';
+    if (lim.length) {
+      h += `<table><thead><tr><th>Model</th><th>Requests left</th><th>Tokens left (per min)</th></tr></thead><tbody>`;
+      for (const l of lim) {
+        const ru = l.limit_requests != null && l.remaining_requests != null ? l.limit_requests - l.remaining_requests : null;
+        const tu = l.limit_tokens != null && l.remaining_tokens != null ? l.limit_tokens - l.remaining_tokens : null;
+        h += `<tr><td>${esc(l.model)}<div class="small muted">${esc(l.provider)} · ${ago(l.updated_at)}</div></td>
+          <td>${fmt(l.remaining_requests)} / ${fmt(l.limit_requests)}${meter(ru, l.limit_requests)}
+            <span class="small muted">resets in ${esc(l.reset_requests || '-')}</span></td>
+          <td>${fmt(l.remaining_tokens)} / ${fmt(l.limit_tokens)}${meter(tu, l.limit_tokens)}
+            <span class="small muted">resets in ${esc(l.reset_tokens || '-')}</span></td></tr>`;
+      }
+      h += '</tbody></table>';
+    } else {
+      h += '<p class="empty">No provider has reported limits yet. They appear after the first chat.</p>';
+    }
+    const cf = [];
+    if (fl.workers_requests_per_day) cf.push(['Worker requests', workerToday, fl.workers_requests_per_day]);
+    if (fl.d1_writes_per_day) cf.push(['Database writes (about 4 per chat)', reqToday * 4 + workerToday, fl.d1_writes_per_day]);
+    const cfAi = d.usage.byModel.filter((r) => r.provider === 'workers-ai').reduce((a, r) => a + r.requests, 0);
+    if (fl.workers_ai_neurons_per_day && cfAi) cf.push(['Workers AI requests (neurons not reported)', cfAi, null]);
+    if (cf.length) {
+      h += `<h2 style="margin-top:16px">Cloudflare (estimated)</h2>`;
+      for (const [k, used, limit] of cf) {
+        h += `<div class="small">${k}: <b>${fmt(used)}</b>${limit ? ` / ${fmt(limit)}` : ''}</div>${meter(used, limit)}`;
+      }
+    }
+    $('limits').innerHTML = h;
+
+    // 7-day chart.
+    const days = [];
+    for (let i = 6; i >= 0; i--) days.push(new Date(d.now - i * 86400000).toISOString().slice(0, 10));
+    const per = new Map(d.usage.byDay.map((r) => [r.day, r.requests]));
+    const max = Math.max(1, ...days.map((x) => per.get(x) || 0));
+    $('chart').innerHTML = `<div class="bars" role="img" aria-label="AI requests per day, last 7 days">${days.map((x) => {
+      const v = per.get(x) || 0;
+      return `<div class="col" title="${x}: ${v} requests"><span class="small">${v || ''}</span>
+        <div class="b" style="height:${Math.round(v * 90 / max)}%"></div><span class="l">${x.slice(5)}</span></div>`;
+    }).join('')}</div>`;
+
+    // Devices.
+    const today = new Map(d.usage.byDevice.map((r) => [r.device, r]));
+    const lim1 = d.device_daily_limit;
+    const rows = d.devices.filter((x) => x.status !== 'pending');
+    const statics = d.usage.byDevice.filter((r) => r.device.startsWith('static:'));
+    $('devices').innerHTML = rows.length || statics.length ? `<table><thead><tr>
+        <th>Name</th><th>Status</th><th class="num">Today</th><th>Last seen</th><th>Firmware</th><th></th></tr></thead><tbody>
+      ${rows.map((x) => {
+        const u = today.get(x.id);
+        return `<tr><td><b>${esc(x.name || '(unnamed)')}</b><div class="small muted">${x.id.slice(0, 12)}</div></td>
+          <td><span class="pill ${x.status}">${x.status}</span></td>
+          <td class="num">${fmt(u?.requests || 0)}${lim1 ? `<span class="small muted"> / ${lim1}</span>` : ''}</td>
+          <td>${ago(x.last_seen)}</td><td>${esc(x.firmware || '-')}</td>
+          <td><div class="row">
+            ${x.status === 'active' ? `<button data-act="rename" data-id="${x.id}">Rename</button>
+              <button class="danger" data-act="revoke" data-id="${x.id}">Revoke</button>` : ''}
+            <button class="danger" data-act="delete" data-id="${x.id}">Delete</button></div></td></tr>`;
+      }).join('')}
+      ${statics.map((u) => `<tr><td><b>${esc(u.device.slice(7))}</b><div class="small muted">static token</div></td>
+          <td><span class="pill active">static</span></td><td class="num">${fmt(u.requests)}</td><td>-</td><td>-</td><td></td></tr>`).join('')}
+      </tbody></table>` : '<p class="empty">No calculators yet. On a calculator open Settings, then Pair calculator.</p>';
+
+    // Models.
+    $('models').innerHTML = d.usage.byModel.length ? `<table><thead><tr><th>Model</th><th>Provider</th>
+        <th class="num">Requests</th><th class="num">Errors</th><th class="num">Prompt tokens</th><th class="num">Reply tokens</th></tr></thead><tbody>
+      ${d.usage.byModel.map((r) => `<tr><td>${esc(r.model)}</td><td>${esc(r.provider)}</td>
+        <td class="num">${fmt(r.requests)}</td><td class="num">${fmt(r.errors)}</td>
+        <td class="num">${fmt(r.prompt_tokens)}</td><td class="num">${fmt(r.completion_tokens)}</td></tr>`).join('')}
+      </tbody></table>` : '<p class="empty">No AI requests yet today.</p>';
+  }
+
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('button[data-act]');
+    if (!b) return;
+    const id = b.dataset.id;
+    const act = b.dataset.act;
+    let body = {};
+    if (act === 'approve') body.name = document.querySelector(`input[data-name="${id}"]`)?.value || '';
+    if (act === 'rename') {
+      const n = prompt('New name', '');
+      if (!n) return;
+      body.name = n;
+    }
+    if ((act === 'revoke' || act === 'delete') &&
+        !confirm(act === 'revoke' ? 'Revoke this calculator? It stops working until paired again.'
+          : 'Delete this calculator and its usage history?')) return;
+    b.disabled = true;
+    try {
+      await api(`/v1/admin/devices/${id}/${act}`, { method: 'POST', body: JSON.stringify(body) });
+      await load();
+    } catch (err) {
+      if (err.message !== 'auth') alert(err.message);
+    } finally {
+      b.disabled = false;
+    }
+  });
+
+  $('loginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    token = $('token').value.trim();
+    $('token').value = '';
+    try { sessionStorage.setItem(KEY, token); } catch {}
+    start();
+  });
+  $('refresh').addEventListener('click', load);
+  $('logout').addEventListener('click', () => lock());
+
+  async function start() {
+    $('login').hidden = true;
+    $('app').hidden = false;
+    await load();
+    clearInterval(timer);
+    timer = setInterval(load, 15000);
+  }
+
+  if (token) start(); else lock();
+})();
+</script>
+</body>
+</html>

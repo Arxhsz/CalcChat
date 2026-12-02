@@ -13,6 +13,25 @@ const OPENAI_COMPAT = {
   },
 };
 
+// Groq (and other OpenAI-compatible APIs) report quota in response headers.
+const int = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v))
+  ? null : Math.trunc(Number(v)));
+
+export function rateLimitHeaders(headers, model) {
+  const h = (k) => headers.get(`x-ratelimit-${k}`);
+  const out = {
+    model,
+    limitRequests: int(h('limit-requests')),
+    remainingRequests: int(h('remaining-requests')),
+    resetRequests: h('reset-requests'),
+    limitTokens: int(h('limit-tokens')),
+    remainingTokens: int(h('remaining-tokens')),
+    resetTokens: h('reset-tokens'),
+  };
+  const any = Object.entries(out).some(([k, v]) => k !== 'model' && v !== null);
+  return any ? out : null;
+}
+
 function retryAfterSeconds(res) {
   const v = res.headers.get('retry-after');
   const n = Number(v);
@@ -53,6 +72,9 @@ async function* openAiCompat(kind, entry, messages, ctx) {
     temperature: 0.4,
     ...entry.extra,
   };
+  // Ask for token counts in the final chunk (Groq supports this; other
+  // OpenAI-compatible APIs may reject unknown options, so only Groq).
+  if (kind === 'groq') body.stream_options = { include_usage: true };
 
   let res;
   // Call fetch unbound: workerd throws "Illegal invocation" when the
@@ -74,6 +96,7 @@ async function* openAiCompat(kind, entry, messages, ctx) {
     console.error(`${p.name} fetch failed: ${e?.name}: ${e?.message}`);
     throw new GatewayError('upstream', `Could not reach ${p.name}.`, { retryable: true });
   }
+  ctx.limits = rateLimitHeaders(res.headers, entry.model);
   if (!res.ok) throw await httpError(res, p.name);
   if (!res.body) throw new GatewayError('upstream', `${p.name} sent no data.`, { retryable: true });
 
@@ -92,6 +115,8 @@ async function* openAiCompat(kind, entry, messages, ctx) {
       }
       throw new GatewayError('upstream', `${p.name} stream error.`);
     }
+    const usage = j.usage || j.x_groq?.usage;
+    if (usage) ctx.usage = usage;
     const choice = j.choices?.[0];
     const text = choice?.delta?.content;
     if (typeof text === 'string' && text) yield text;
@@ -131,6 +156,7 @@ async function* workersAi(entry, messages, ctx) {
     } catch {
       continue;
     }
+    if (j.usage) ctx.usage = j.usage;
     // Classic format: {"response":"..."}; newer models: OpenAI-style.
     const text = typeof j.response === 'string' ? j.response
       : j.choices?.[0]?.delta?.content;

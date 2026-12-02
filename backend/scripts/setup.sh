@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # One-shot CalcChat gateway setup:
 #   asks for your Groq key (hidden), saves it to .dev.vars, checks the
-#   models, deploys the Worker, stores GROQ_API_KEY + DEVICE_TOKENS as
+#   models, creates the D1 database, deploys the Worker, stores
+#   GROQ_API_KEY, DEVICE_TOKENS (bench tools) and ADMIN_TOKEN (dashboard) as
 #   Cloudflare secrets, then sends one live test prompt.
+# Calculators do not use DEVICE_TOKENS: they pair from the calculator and
+# get their own token, approved on the dashboard (/admin).
 # Run from anywhere:  bash ~/CalcChat/backend/scripts/setup.sh
 set -euo pipefail
 
@@ -13,6 +16,8 @@ umask 077
 
 say()  { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 fail() { printf '\n\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
+# shellcheck source=lib-db.sh
+. scripts/lib-db.sh
 
 command -v node >/dev/null || fail "node not found (expected in ~/CE-UART/node/bin)"
 [ -d node_modules/wrangler ] || { say "Installing dependencies"; npm install --no-fund --no-audit; }
@@ -44,7 +49,7 @@ printf 'GROQ_API_KEY=%s\n' "$GROQ_KEY" >> .dev.vars.tmp
 mv .dev.vars.tmp .dev.vars
 chmod 600 .dev.vars
 
-say "Device token for the calculator"
+say "Bench device token (for npm run chat / calcsim; calculators pair instead)"
 if [ -s .device-token ]; then
   DEVICE_LINE="$(cat .device-token)"
   echo "Reusing existing token in backend/.device-token"
@@ -52,9 +57,13 @@ else
   DEVICE_LINE="calc-ce:$(node -e 'process.stdout.write(require("crypto").randomBytes(32).toString("base64url"))')"
   printf '%s\n' "$DEVICE_LINE" > .device-token
   chmod 600 .device-token
-  echo "Saved to backend/.device-token (git-ignored). The ESP32 firmware will need it."
+  echo "Saved to backend/.device-token (git-ignored)."
 fi
 DEVICE_TOKEN="${DEVICE_LINE#*:}"
+
+ensure_database
+say "Dashboard admin token"
+ensure_admin_token
 
 # ---- deploy + secrets -----------------------------------------------------
 say "Deploying the Worker"
@@ -71,6 +80,7 @@ say "Storing secrets on Cloudflare"
 printf '%s' "$GROQ_KEY"    | npx wrangler secret put GROQ_API_KEY --env=""  >/dev/null
 printf '%s' "$DEVICE_LINE" | npx wrangler secret put DEVICE_TOKENS --env="" >/dev/null
 echo "GROQ_API_KEY and DEVICE_TOKENS stored."
+put_admin_secret
 unset GROQ_KEY
 printf 'GATEWAY_URL=%s\n' "$URL" > .gateway-url
 
@@ -93,5 +103,6 @@ CALCCHAT_TOKEN="$DEVICE_TOKEN" npm run -s try -- \
 
 say "Done"
 echo "Gateway URL:  $URL   (also saved in backend/.gateway-url)"
-echo "Device token: backend/.device-token  (keep private; revoke by re-running"
-echo "              'npx wrangler secret put DEVICE_TOKENS' with a new one)"
+echo "Dashboard:    $URL/admin   (admin token: backend/.admin-token)"
+echo "Bench token:  backend/.device-token  (keep private)"
+echo "Calculators:  Settings > Pair calculator, then approve the code on the dashboard."

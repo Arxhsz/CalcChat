@@ -112,6 +112,8 @@ export async function chatResponse({ entry, messages, maxChars }, cfg, deps, req
     let finish = 'stop';
     let committed = false; // a 200 stream has been promised to the client
     let lastErr = null;
+    let lastModel = entry;
+    let lastCtx = null;
 
     const commit = (modelId) => {
       if (committed) return;
@@ -124,7 +126,10 @@ export async function chatResponse({ entry, messages, maxChars }, cfg, deps, req
       if (cancelled) break;
       upstream = new AbortController();
       const attempt = upstream;
-      const ctx = { env: deps.env, fetch: deps.fetch, signal: attempt.signal, finish: null };
+      const ctx = { env: deps.env, fetch: deps.fetch, signal: attempt.signal, finish: null,
+        usage: null, limits: null };
+      lastModel = model;
+      lastCtx = ctx;
       const san = new StreamSanitizer();
       if (model !== entry) console.log(`fallback -> ${model.id}`);
 
@@ -173,6 +178,19 @@ export async function chatResponse({ entry, messages, maxChars }, cfg, deps, req
       resolveFirst(new GatewayError('upstream', 'Request cancelled.'));
     }
     writer.close().catch(() => {});
+
+    // Usage accounting never affects the reply.
+    try {
+      deps.report?.({
+        model: lastModel,
+        ok: !lastErr,
+        chars,
+        usage: lastCtx?.usage ?? null,
+        limits: lastCtx?.limits ?? null,
+      });
+    } catch (e) {
+      console.error('usage report failed', e);
+    }
   })();
 
   const err = await first;
