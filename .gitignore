@@ -26,3 +26,4 @@ backend/.dev.vars.tmp
 firmware/test/host/test_http_stream
 firmware/test/host/*.dSYM/
 __pycache__/
+dist/

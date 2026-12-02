@@ -1,0 +1,36 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Gateway tests
+        working-directory: backend
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+      - name: CE app host tests (framing, CRC, link engine, demo responder)
+        run: make -C calculator-ce/tests test
+      - name: Firmware host tests (HTTP, chunked, NDJSON parsers)
+        run: make -C firmware/test/host test
+      - name: Protocol simulator self-test
+        run: python3 firmware/tools/calcsim.py --selftest
+
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Mac app protocol tests
+        working-directory: mac-bridge
+        run: swift test
