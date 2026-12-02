@@ -31,7 +31,7 @@ T = dict(HELLO=0x01, PING=0x02, SLEEP=0x03, SYSINFO=0x04, NET_STATUS=0x10, NET_S
          PROMPT=0x30, STREAM=0x31, CANCEL=0x32, SETTING_GET=0x40, SETTING_SET=0x41,
          FW_STATUS=0x50, FW_BEGIN=0x52, FW_DATA=0x53, FW_END=0x54, FW_ABORT=0x55, ERROR=0xFF)
 PAIR_STATES = ['not paired', 'requesting', 'waiting', 'paired', 'failed']
-FW_STATES = ['idle', 'checking', 'up to date', 'available', 'downloading', 'ready', 'failed']
+FW_STATES = ['idle', 'checking', 'up to date', 'available', 'downloading', 'ready', 'failed', 'downloaded']
 FW_BLOCK = 512
 MODEL_HOST = 3
 WIFI = ['off', 'not set up', 'connecting', 'connected', 'failed', 'setup mode (retired)']

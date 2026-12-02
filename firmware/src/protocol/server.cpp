@@ -103,6 +103,7 @@ void handle(Link &link, uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *
         pw_u16(w, CC_CAP_WIFI | CC_CAP_CHAT_STORE | CC_CAP_STREAMING | CC_CAP_OTA |
                       CC_CAP_PAIRING | CC_CAP_FACTORY_RESET);
         pw_u8(w, WifiMgr::state());
+        pw_u8(w, Gateway::updateReady() ? CC_FLAG_UPDATE : 0);
         LOGF("%s: HELLO (model %u)", link.usbTap ? "usb" : "calc", model);
         break;
     }
@@ -110,6 +111,7 @@ void handle(Link &link, uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *
     case CC_PING:
         pw_u8(w, WifiMgr::state());
         pw_u8(w, Gateway::busy() ? 1 : 0);
+        pw_u8(w, Gateway::updateReady() ? CC_FLAG_UPDATE : 0);
         break;
 
     case CC_SLEEP:
@@ -278,7 +280,10 @@ void handle(Link &link, uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *
             error(w, rtype, CC_ERR_BUSY, "Still answering.");
             break;
         }
-        if (Ota::active() || Gateway::fwState() == CC_FW_DOWNLOADING) {
+        // A background download (state stays AVAILABLE) yields to chats;
+        // an install the user started does not.
+        if (Ota::source() == Ota::SRC_LINK || Gateway::fwState() == CC_FW_READY ||
+            Gateway::fwState() == CC_FW_DOWNLOADING) {
             error(w, rtype, CC_ERR_BUSY, "Updating firmware. Try again after.");
             break;
         }
@@ -383,7 +388,8 @@ void handle(Link &link, uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *
                 break;
             }
             if (action == CC_FW_ACT_CHECK) Gateway::fwCheck();
-            else if (Gateway::fwState() == CC_FW_AVAILABLE) Gateway::fwInstall();
+            else if (Gateway::fwState() == CC_FW_AVAILABLE || Gateway::fwState() == CC_FW_STAGED)
+                Gateway::fwInstall();
             else {
                 error(w, rtype, CC_ERR_UPDATE, "Check for updates first.");
                 break;
@@ -437,7 +443,7 @@ void handle(Link &link, uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *
             error(w, rtype, CC_ERR_UPDATE, "No link upload in progress.");
             break;
         }
-        if (!Ota::finish(err)) {
+        if (!Ota::finish(true, nullptr, err)) {
             error(w, rtype, CC_ERR_UPDATE, err.c_str());
             break;
         }

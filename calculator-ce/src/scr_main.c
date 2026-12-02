@@ -136,14 +136,26 @@ static const char *const menu_items[] = {
     "Settings",
     "System Info",
     "Exit",
+    "Install ESP32 update",   /* only listed while an update is ready */
 };
-#define MENU_COUNT (sizeof menu_items / sizeof menu_items[0])
+#define MENU_BASE   6u
+#define MENU_UPDATE 6u
+
+static bool update_ready(void)
+{
+    return g_link.up && (g_link.flags & CC_FLAG_UPDATE);
+}
+
+static uint16_t menu_count(void)
+{
+    return update_ready() ? MENU_BASE + 1 : MENU_BASE;
+}
 
 static const char *menu_label(uint16_t i, void *ctx, const char **right)
 {
     static char num[4];
     (void)ctx;
-    num[0] = (char)('1' + i);
+    num[0] = i == MENU_UPDATE ? '*' : (char)('1' + i);
     num[1] = '\0';
     *right = num;
     return menu_items[i];
@@ -157,10 +169,18 @@ void scr_menu(void)
         char status[64];
 
         ui_begin_frame();
+        uint16_t count = menu_count();
+        if (sel >= count)
+            sel = 0;
         ui_header(APP_NAME);
-        ui_list(UI_BODY_Y + 8, MENU_COUNT, MENU_COUNT, sel, &top,
+        ui_list(UI_BODY_Y + 4, (uint8_t)count, count, sel, &top,
                 menu_label, NULL);
 
+        if (update_ready()) {
+            /* Never interrupts anything: just a note on the menu. */
+            ui_text(UI_MARGIN, UI_FOOTER_Y - 46, "ESP32 update ready - select *",
+                    C_ACCENT);
+        }
         snprintf(status, sizeof status, "%s", app_link_summary());
         ui_text(UI_MARGIN, UI_FOOTER_Y - 34, status,
                 g_link.up ? C_MUTED : C_ERROR);
@@ -171,15 +191,21 @@ void scr_menu(void)
         ui_softkeys("Quit", "", "", "", "Open");
         ui_end_frame();
 
-        uint8_t k = ui_wait_key();
+        /* Redraw if an update becomes ready while the menu is open. */
+        uint8_t k;
+        bool shown = update_ready();
+        while (!(k = ui_poll_key()) && update_ready() == shown)
+            ;
+        if (!k)
+            continue;
         int pick = -1;
 
         switch (k) {
         case sk_Up:
-            sel = sel ? sel - 1 : MENU_COUNT - 1;
+            sel = sel ? sel - 1 : count - 1;
             break;
         case sk_Down:
-            sel = (sel + 1) % MENU_COUNT;
+            sel = (uint16_t)((sel + 1) % count);
             break;
         case sk_Enter:
         case sk_Graph:
@@ -208,6 +234,7 @@ void scr_menu(void)
         case 2: scr_networks();    break;
         case 3: scr_settings();    break;
         case 4: scr_info();        break;
+        case MENU_UPDATE: scr_update(); break;
         default: return;
         }
         if (g_quit)

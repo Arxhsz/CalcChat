@@ -276,3 +276,68 @@ describe('firmware', () => {
     assert.equal(evil.status, 404);
   });
 });
+
+describe('pairing website and GitHub releases', () => {
+  it('approves by code, with CORS only for allowed origins', async () => {
+    resetLimits();
+    const env = makeEnv({ ALLOWED_ORIGINS: 'https://arxhsz.github.io' });
+    const s = await jsonOf(call(env, '/v1/pair/start', { method: 'POST', body: { device_id: DEV_A } }));
+    const code = s.body.code.toLowerCase().replace('-', ' ');
+
+    const pre = await handle(new Request('https://gw.test/v1/admin/pair', {
+      method: 'OPTIONS', headers: { origin: 'https://arxhsz.github.io' },
+    }), env, {});
+    assert.equal(pre.status, 204);
+    assert.equal(pre.headers.get('access-control-allow-origin'), 'https://arxhsz.github.io');
+    const evil = await handle(new Request('https://gw.test/v1/admin/pair', {
+      method: 'OPTIONS', headers: { origin: 'https://evil.example' },
+    }), env, {});
+    assert.equal(evil.headers.get('access-control-allow-origin'), null);
+
+    const noAuth = await jsonOf(call(env, '/v1/admin/pair', { method: 'POST', body: { code } }));
+    assert.equal(noAuth.status, 401);
+    const wrong = await jsonOf(call(env, '/v1/admin/pair', { method: 'POST', token: ADMIN, body: { code: 'AAA-AAA' } }));
+    assert.equal(wrong.status, 404);
+    const ok = await jsonOf(call(env, '/v1/admin/pair', { method: 'POST', token: ADMIN, body: { code, name: 'Web CE' } }));
+    assert.equal(ok.status, 200, ok.text);
+    const p = await jsonOf(call(env, '/v1/pair/poll', {
+      method: 'POST', body: { device_id: DEV_A, poll_secret: s.body.poll_secret },
+    }));
+    assert.equal(p.body.status, 'approved');
+    assert.equal(p.body.name, 'Web CE');
+  });
+
+  it('serves firmware from the latest GitHub release', async () => {
+    resetLimits();
+    const sha = 'cd'.repeat(32);
+    const calls = [];
+    const fetchFn = async (url) => {
+      calls.push(String(url));
+      if (String(url) === 'https://api.github.com/repos/Arxhsz/CalcChat/releases/latest') {
+        return Response.json({ tag_name: 'v0.2.1', assets: [
+          { name: 'manifest.json', browser_download_url: 'https://dl.test/manifest.json' },
+          { name: 'calcchat-calc-0.2.1.bin', browser_download_url: 'https://dl.test/calc.bin' },
+        ] });
+      }
+      if (String(url) === 'https://dl.test/manifest.json') {
+        return Response.json({ calc: { version: '0.2.1', size: 3, sha256: sha, file: 'calcchat-calc-0.2.1.bin' } });
+      }
+      if (String(url) === 'https://dl.test/calc.bin') {
+        return new Response(new Uint8Array([7, 8, 9]), { headers: { 'content-length': '3' } });
+      }
+      return new Response('nf', { status: 404 });
+    };
+    const env = makeEnv({ GITHUB_REPO: 'Arxhsz/CalcChat', DEVICE_TOKENS: 'bench:bench-token-0123456789' });
+    const get = (p) => handle(new Request(`https://gw.test${p}`, {
+      headers: { authorization: 'Bearer bench-token-0123456789' },
+    }), env, { fetch: fetchFn });
+    const m = await (await get('/v1/firmware/latest?variant=calc')).json();
+    assert.equal(m.version, '0.2.1');
+    assert.equal(m.source, 'github');
+    const img = await get(m.path);
+    assert.equal(img.status, 200);
+    assert.equal(img.headers.get('content-length'), '3');
+    assert.deepEqual([...new Uint8Array(await img.arrayBuffer())], [7, 8, 9]);
+    assert.ok(calls.every((u) => u.startsWith('https://api.github.com/') || u.startsWith('https://dl.test/')));
+  });
+});

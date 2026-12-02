@@ -30,6 +30,17 @@ export async function overview(store, env, now = Date.now()) {
 
 const ID = /^[0-9a-f]{32}$/;
 
+// Approve by the code shown on the calculator (pairing website / dashboard).
+export async function approveByCode(store, body, now = Date.now()) {
+  const raw = String(body?.code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (raw.length !== 6) throw new GatewayError('bad_request', 'A code looks like K7Q-4MD.');
+  const code = `${raw.slice(0, 3)}-${raw.slice(3)}`;
+  const row = await store.deviceByCode(code, now);
+  if (!row) throw new GatewayError('not_found', 'No calculator is showing that code (or it expired).');
+  await approve(store, row.id, body?.name, now);
+  return { ok: true, device: row.id.slice(0, 12), hw_model: row.hw_model, firmware: row.firmware };
+}
+
 export async function deviceAction(store, id, action, body, now = Date.now()) {
   if (!ID.test(id)) throw new GatewayError('bad_request', 'Bad device id.');
   const row = await store.device(id);

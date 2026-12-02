@@ -200,6 +200,7 @@ void scr_update(void)
     clock_t last = clock();
     for (;;) {
         bool busy = f.state == CC_FW_CHECKING || f.state == CC_FW_DOWNLOADING;
+        bool can_install = f.state == CC_FW_AVAILABLE || f.state == CC_FW_STAGED;
 
         if (f.state == CC_FW_READY) {
             wait_for_reboot(&f);
@@ -216,7 +217,7 @@ void scr_update(void)
         ui_text(UI_MARGIN + 8, y + 14, line, C_TEXT);
 
         uint8_t color = f.state == CC_FW_FAILED ? C_ERROR :
-                        f.state == CC_FW_AVAILABLE ? C_ACCENT : C_MUTED;
+                        can_install ? C_ACCENT : C_MUTED;
         ui_wrap(UI_MARGIN + 8, y + 40, UI_COLS - 2, 3, f.msg, color);
         if (f.state == CC_FW_DOWNLOADING) {
             progress_bar(y + 84, f.pct, C_ACCENT);
@@ -228,8 +229,7 @@ void scr_update(void)
                 "Updates are checked (SHA-256) before use,", C_MUTED);
         ui_text(UI_MARGIN, UI_FOOTER_Y - 14,
                 "and roll back if they fail to start.", C_MUTED);
-        ui_softkeys("Back", "", "", busy ? "" : "Check",
-                    f.state == CC_FW_AVAILABLE ? "Install" : "");
+        ui_softkeys("Back", "", "", busy ? "" : "Check", can_install ? "Install" : "");
         ui_end_frame();
 
         uint8_t k = ui_poll_key();
@@ -237,9 +237,12 @@ void scr_update(void)
             return;
         if (k == sk_Trace && !busy)
             fw_request(CC_FW_ACT_CHECK, &f, &r);
-        if ((k == sk_Graph || k == sk_Enter) && f.state == CC_FW_AVAILABLE) {
-            char q[64];
-            snprintf(q, sizeof q, "Install ESP32 firmware %s now? "
+        if ((k == sk_Graph || k == sk_Enter) && can_install) {
+            char q[96];
+            snprintf(q, sizeof q, f.state == CC_FW_STAGED ?
+                     "Install ESP32 firmware %s now? It is already downloaded; "
+                     "the ESP32 restarts in about 10 s." :
+                     "Download and install ESP32 firmware %s now? "
                      "Chat is paused until it restarts.", f.avail);
             if (ui_confirm("Install update", q)) {
                 st = fw_request(CC_FW_ACT_INSTALL, &f, &r);

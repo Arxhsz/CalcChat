@@ -26,7 +26,7 @@ using Gateway::G_DONE;
 using Gateway::G_ERROR;
 using Gateway::G_CANCELLED;
 
-enum CmdType : uint8_t { CMD_CHAT, CMD_MODELS, CMD_PAIR_START, CMD_PAIR_POLL, CMD_FW_CHECK, CMD_FW_INSTALL };
+enum CmdType : uint8_t { CMD_CHAT, CMD_MODELS, CMD_PAIR_START, CMD_PAIR_POLL, CMD_FW_CHECK, CMD_FW_INSTALL, CMD_FW_STAGE };
 
 struct Cmd {
     CmdType type;
@@ -69,6 +69,11 @@ String fwAvail_, fwMsg_, fwPath_;
 uint32_t fwSize_ = 0;
 uint8_t fwSha_[32];
 volatile bool fwReboot = false;
+volatile bool fwQueued = false;      // a check/download is queued or running
+volatile bool fwSilent = false;      // automatic check: do not report failures
+volatile bool stageCancel = false;   // a chat started: stop the background download
+uint32_t fwLastCheck = 0;            // 0 = never
+uint32_t lastChatMs = 0;
 
 String lastErr;
 uint32_t requests = 0;
@@ -509,7 +514,16 @@ void runFwCheck() {
     JsonDocument res;
     int status = 0;
     String err;
+    fwLastCheck = millis();
+    bool silent = fwSilent;
+    fwSilent = false;
     if (!jsonCall("GET", "/v1/firmware/latest?variant=" FW_VARIANT, nullptr, true, res, status, err)) {
+        // An automatic check never turns the menu red: keep the old state.
+        if (silent) {
+            Lock l;
+            if (fwSt == CC_FW_CHECKING) fwSt = Ota::staged() ? CC_FW_STAGED : CC_FW_IDLE;
+            return;
+        }
         setFw(CC_FW_FAILED, status == 404 ? String("No firmware published yet.") : err);
         return;
     }
@@ -527,7 +541,10 @@ void runFwCheck() {
     fwPath_ = path;
     fwSize_ = size;
     memcpy(fwSha_, digest, 32);
-    if (cmpVersion(ver, FW_VERSION) > 0) {
+    if (cmpVersion(ver, FW_VERSION) > 0 && Ota::staged() && Ota::stagedVersion() == ver) {
+        fwSt = CC_FW_STAGED;
+        fwMsg_ = String("Version ") + ver + " is downloaded. Install when ready.";
+    } else if (cmpVersion(ver, FW_VERSION) > 0) {
         fwSt = CC_FW_AVAILABLE;
         fwMsg_ = String("Version ") + ver + " is available.";
     } else {
@@ -536,7 +553,9 @@ void runFwCheck() {
     }
 }
 
-void runFwInstall() {
+// Download the available image. activate=false stages it in the background
+// (stops early if a chat starts); true installs it and reboots.
+void runFwDownload(bool activate) {
     if (!fwPath_.length() || !fwSize_) {
         setFw(CC_FW_FAILED, "Check for updates first.");
         return;
@@ -546,29 +565,40 @@ void runFwInstall() {
     Conn conn;
     String err;
     if (!g.valid || !WifiMgr::connected()) { setFw(CC_FW_FAILED, "No Wi-Fi."); return; }
-    setFw(CC_FW_DOWNLOADING, "Downloading...");
-    if (!openConn(g, conn, err)) { setFw(CC_FW_FAILED, err); return; }
+    stageCancel = false;
+    if (activate) setFw(CC_FW_DOWNLOADING, "Downloading...");
+    auto fail = [&](const String &e) {
+        if (activate) setFw(CC_FW_FAILED, e);
+        else setFw(CC_FW_AVAILABLE, String("Version ") + fwAvail_ + " is available.");
+        LOGF("fw: %s", e.c_str());
+    };
+    if (!openConn(g, conn, err)) { fail(err); return; }
     HttpHead head;
     std::string rest;
     if (!request(conn, g, "GET", fwPath_.c_str(), nullptr, head, rest, err)) {
         conn.c->stop();
-        setFw(CC_FW_FAILED, err);
+        fail(err);
         return;
     }
     if (head.status() != 200 || head.chunked() || head.contentLength() != (long)fwSize_) {
         conn.c->stop();
-        setFw(CC_FW_FAILED, String("Download failed (HTTP ") + head.status() + ")");
+        fail(String("Download failed (HTTP ") + head.status() + ")");
         return;
     }
     if (!Ota::begin(fwSize_, fwSha_, Ota::SRC_NET, err)) {
         conn.c->stop();
-        setFw(CC_FW_FAILED, err);
+        fail(err);
         return;
     }
     bool ok = rest.empty() || Ota::write(0, (const uint8_t *)rest.data(), rest.size(), err);
     static uint8_t buf[4096];
     uint32_t lastData = millis();
     while (ok && Ota::written() < fwSize_) {
+        if (!activate && stageCancel) {
+            err = "Paused for a chat; will retry later.";
+            ok = false;
+            break;
+        }
         int avail = conn.c->available();
         if (avail > 0) {
             int n = conn.c->read(buf, avail < (int)sizeof buf ? avail : (int)sizeof buf);
@@ -589,12 +619,29 @@ void runFwInstall() {
     conn.c->stop();
     if (!ok) {
         Ota::abort();
-        setFw(CC_FW_FAILED, err);
+        fail(err);
         return;
     }
-    if (!Ota::finish(err)) { setFw(CC_FW_FAILED, err); return; }
-    setFw(CC_FW_READY, "Installed. Restarting...");
-    fwReboot = true;
+    if (!Ota::finish(activate, fwAvail_.c_str(), err)) { fail(err); return; }
+    if (activate) {
+        setFw(CC_FW_READY, "Installed. Restarting...");
+        fwReboot = true;
+    } else {
+        setFw(CC_FW_STAGED, String("Version ") + fwAvail_ + " is downloaded. Install when ready.");
+    }
+}
+
+void runFwInstall() {
+    String err;
+    if (Ota::staged() && Ota::stagedVersion() == fwAvail_) {
+        if (Ota::activateStaged(err)) {
+            setFw(CC_FW_READY, "Installed. Restarting...");
+            fwReboot = true;
+            return;
+        }
+        LOGF("fw: %s", err.c_str());   // fall back to a fresh download
+    }
+    runFwDownload(true);
 }
 
 void taskMain(void *) {
@@ -609,8 +656,9 @@ void taskMain(void *) {
         case CMD_MODELS: runModels(); break;
         case CMD_PAIR_START: runPairStart(); break;
         case CMD_PAIR_POLL: runPairPoll(); break;
-        case CMD_FW_CHECK: runFwCheck(); break;
-        case CMD_FW_INSTALL: runFwInstall(); break;
+        case CMD_FW_CHECK: runFwCheck(); fwQueued = false; break;
+        case CMD_FW_INSTALL: runFwInstall(); fwQueued = false; break;
+        case CMD_FW_STAGE: runFwDownload(false); fwQueued = false; break;
         }
     }
 }
@@ -625,6 +673,7 @@ void begin() {
     // TLS handshakes need a large stack.
     xTaskCreatePinnedToCore(taskMain, "gateway", 16384, nullptr, 1, &task, 0);
     if (Settings::hasToken()) pairSt = CC_PAIR_PAIRED;
+    if (Ota::staged()) fwSt = CC_FW_STAGED;
 }
 
 void queueCmd(CmdType t) {
@@ -633,8 +682,28 @@ void queueCmd(CmdType t) {
 }
 
 void loop() {
+    uint32_t now = millis();
+
+    // Automatic updates: check every FW_CHECK_EVERY_MS, then download in the
+    // background while nobody is chatting. Installing is always the user's
+    // choice (calculator menu or console).
+    if (!fwQueued && state != G_RUNNING && configured() && WifiMgr::connected() &&
+        !Ota::active() && pairSt == CC_PAIR_PAIRED) {
+        uint32_t up = WifiMgr::connectedSinceMs();
+        bool due = fwLastCheck ? now - fwLastCheck > FW_CHECK_EVERY_MS
+                               : up && now - up > FW_CHECK_FIRST_MS;
+        if (due && fwSt != CC_FW_DOWNLOADING && fwSt != CC_FW_READY) {
+            fwQueued = true;
+            fwSilent = true;
+            fwLastCheck = now;
+            queueCmd(CMD_FW_CHECK);
+        } else if (fwSt == CC_FW_AVAILABLE && now - lastChatMs > FW_STAGE_IDLE_MS) {
+            fwQueued = true;
+            queueCmd(CMD_FW_STAGE);
+        }
+    }
+
     if (pairSt == CC_PAIR_WAITING) {
-        uint32_t now = millis();
         if (now - pairStartMs > PAIR_MAX_MS) {
             setPair(CC_PAIR_FAILED, "Code expired. Start again.");
         } else if (!pairPollQueued && now - pairPollMs > PAIR_POLL_MS) {
@@ -669,14 +738,20 @@ String pairMessage() { Lock l; return pairMsg_; }
 void fwCheck() {
     if (fwSt == CC_FW_CHECKING || fwSt == CC_FW_DOWNLOADING) return;
     setFw(CC_FW_CHECKING, "Checking...");
+    fwQueued = true;
+    fwSilent = false;
     queueCmd(CMD_FW_CHECK);
 }
 
 void fwInstall() {
-    if (fwSt != CC_FW_AVAILABLE) return;
-    setFw(CC_FW_DOWNLOADING, "Starting download...");
+    if (fwSt != CC_FW_AVAILABLE && fwSt != CC_FW_STAGED) return;
+    stageCancel = true;    // a background download in flight yields
+    setFw(CC_FW_DOWNLOADING, fwSt == CC_FW_STAGED ? "Installing..." : "Starting download...");
+    fwQueued = true;
     queueCmd(CMD_FW_INSTALL);
 }
+
+bool updateReady() { return fwSt == CC_FW_AVAILABLE || fwSt == CC_FW_STAGED; }
 
 uint8_t fwState() { return fwSt; }
 String fwAvailable() { Lock l; return fwAvail_; }
@@ -690,6 +765,8 @@ bool configured() {
 bool busy() { return state == G_RUNNING; }
 
 bool startChat(uint16_t chatId, std::string body) {
+    lastChatMs = millis();
+    stageCancel = true;     // never make a chat wait for a background download
     {
         Lock l;
         if (state == G_RUNNING) return false;

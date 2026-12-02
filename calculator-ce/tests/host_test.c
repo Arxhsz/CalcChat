@@ -205,7 +205,7 @@ static void test_link_demo(void)
     CHECK(g_link.up && (g_link.caps & CC_CAP_DEMO));
     CHECK(g_link.wifi_state == CC_WIFI_CONNECTED);
 
-    CHECK(link_request(CC_PING, NULL, 0, &r) == LINK_OK && r.len == 2);
+    CHECK(link_request(CC_PING, NULL, 0, &r) == LINK_OK && r.len == 3);
 
     /* Chat list holds the two seeded chats, newest first. */
     uint8_t page = 0;
@@ -330,6 +330,12 @@ static void test_link_demo(void)
     for (polls = 0; polls < 15 && r.data[0] == CC_FW_DOWNLOADING; polls++)
         CHECK(link_request(CC_FW_STATUS, &act, 1, &r) == LINK_OK);
     CHECK(r.data[0] == CC_FW_READY && r.data[1] == 100);
+
+    /* An available update is announced in the PING flags byte. */
+    act = CC_FW_ACT_CHECK;
+    CHECK(link_request(CC_FW_STATUS, &act, 1, &r) == LINK_OK && r.data[0] == CC_FW_AVAILABLE);
+    CHECK(link_request(CC_PING, NULL, 0, &r) == LINK_OK);
+    CHECK(r.len >= 3 && (r.data[2] & CC_FLAG_UPDATE));
 
     /* Factory reset needs the confirmation word. */
     CHECK(link_request(CC_FACTORY_RESET, (const uint8_t *)"ERAS", 4, &r) == LINK_REMOTE_ERROR);

@@ -84,6 +84,7 @@ void app_tick(void)
     link_reply_t r;
     if (link_request(CC_PING, NULL, 0, &r) == LINK_OK && r.len >= 1) {
         g_link.wifi_state = r.data[0];
+        g_link.flags = r.len >= 3 ? r.data[2] : 0;
         return;
     }
 

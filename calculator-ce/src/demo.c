@@ -69,6 +69,7 @@ static uint8_t  pair_state = CC_PAIR_NONE;
 static uint8_t  pair_polls;
 static uint8_t  fw_state = CC_FW_IDLE;
 static uint8_t  fw_pct;
+static uint8_t  ping_count;
 static bool     scanning;
 
 static char     saved[CC_MAX_SAVED_NETS][CC_MAX_SSID + 1];
@@ -279,11 +280,16 @@ static void handle(uint8_t type, const uint8_t *pl, uint16_t len,
                   CC_CAP_PAIRING | CC_CAP_OTA | CC_CAP_FACTORY_RESET |
                   CC_CAP_DEMO);
         pw_u8(w, wifi_state);
+        pw_u8(w, fw_state == CC_FW_STAGED ? CC_FLAG_UPDATE : 0);
         break;
 
     case CC_PING:
         pw_u8(w, wifi_state);
         pw_u8(w, gen_active ? 1 : 0);
+        /* Pretend an update was found and downloaded after ~20 pings. */
+        if (fw_state == CC_FW_IDLE && ++ping_count >= 20)
+            fw_state = CC_FW_STAGED;
+        pw_u8(w, fw_state == CC_FW_STAGED || fw_state == CC_FW_AVAILABLE ? CC_FLAG_UPDATE : 0);
         break;
 
     case CC_SLEEP:
@@ -394,8 +400,10 @@ static void handle(uint8_t type, const uint8_t *pl, uint16_t len,
 
     case CC_FW_STATUS: {
         uint8_t action = pr_u8(&r);
-        if (action == CC_FW_ACT_CHECK) {
+        if (action == CC_FW_ACT_CHECK && fw_state != CC_FW_STAGED) {
             fw_state = CC_FW_AVAILABLE;
+        } else if (action == CC_FW_ACT_INSTALL && fw_state == CC_FW_STAGED) {
+            fw_state = CC_FW_READY;
         } else if (action == CC_FW_ACT_INSTALL && fw_state == CC_FW_AVAILABLE) {
             fw_state = CC_FW_DOWNLOADING;
             fw_pct = 0;
@@ -411,6 +419,7 @@ static void handle(uint8_t type, const uint8_t *pl, uint16_t len,
         pw_str(w, fw_state == CC_FW_CURRENT ? "0.2.1" : "0.2.0");
         pw_str(w, fw_state == CC_FW_IDLE ? "" : "0.2.1");
         pw_str(w, fw_state == CC_FW_AVAILABLE ? "Version 0.2.1 is available." :
+                  fw_state == CC_FW_STAGED ? "Version 0.2.1 is downloaded. Install when ready." :
                   fw_state == CC_FW_DOWNLOADING ? "Downloading..." :
                   fw_state == CC_FW_READY ? "Installed. Restarting..." :
                   fw_state == CC_FW_CURRENT ? "Up to date." : "");

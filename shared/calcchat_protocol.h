@@ -49,7 +49,7 @@
 enum cc_type {
     /* session */
     CC_HELLO         = 0x01, /* u8 proto, u8 model, str app_version      */
-    CC_PING          = 0x02, /* (empty)                                    */
+    CC_PING          = 0x02, /* (empty) -> u8 wifi, u8 busy, u8 flags      */
     CC_SLEEP         = 0x03, /* (empty)                                    */
     CC_SYSINFO       = 0x04, /* (empty) -> "key\tvalue\n" text lines        */
     CC_FACTORY_RESET = 0x05, /* "ERASE" -> reply, then erase + reboot      */
@@ -145,8 +145,13 @@ enum cc_fw_state {
     CC_FW_AVAILABLE   = 3,
     CC_FW_DOWNLOADING = 4,    /* network download or link upload         */
     CC_FW_READY       = 5,    /* verified; rebooting into it             */
-    CC_FW_FAILED      = 6
+    CC_FW_FAILED      = 6,
+    CC_FW_STAGED      = 7     /* downloaded + verified in the background;
+                                 FW_ACT_INSTALL activates it (~10 s)      */
 };
+
+/* Extra trailing byte in HELLO and PING responses (older apps ignore it). */
+#define CC_FLAG_UPDATE        0x01u /* an ESP32 firmware update is ready  */
 #define CC_FW_BLOCK           512u  /* max data bytes per FW_DATA         */
 
 /* NET_SCAN response status byte */

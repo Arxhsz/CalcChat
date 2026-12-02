@@ -159,8 +159,14 @@ link_status_t link_hello_attempt(void)
     g_link.fw[2] = pr_u8(&r);
     g_link.caps = pr_u16(&r);
     g_link.wifi_state = pr_u8(&r);
-
     if (r.err || proto != CC_PROTO_VERSION) {
+        g_link.up = false;
+        return LINK_BAD_REPLY;
+    }
+    /* Optional trailing flags byte (firmware 0.2.1+). */
+    g_link.flags = r.pos < r.len ? pr_u8(&r) : 0;
+
+    if (r.err) {
         g_link.up = false;
         return LINK_BAD_REPLY;
     }

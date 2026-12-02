@@ -10,7 +10,7 @@ public struct FwStatus { public var state: UInt8; public var percent: UInt8; pub
 public struct ChatSummary: Identifiable, Hashable { public var id: UInt16; public var title: String }
 
 public enum PairState: UInt8 { case none = 0, request, waiting, paired, failed }
-public enum FwState: UInt8 { case idle = 0, checking, current, available, downloading, ready, failed }
+public enum FwState: UInt8 { case idle = 0, checking, current, available, downloading, ready, failed, staged }
 
 public extension Link {
     func sysinfo() throws -> [(String, String)] {

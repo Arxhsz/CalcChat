@@ -2,7 +2,7 @@
 // Calculators authenticate with their own device token (from pairing);
 // provider keys never leave the Worker. See docs/gateway-api.md.
 
-import { deviceAction, overview } from './admin.js';
+import { approveByCode, deviceAction, overview } from './admin.js';
 import { authenticate, isAdmin } from './auth.js';
 import { chatResponse, validateChat } from './chat.js';
 import { LIMITS, VERSION, loadConfig } from './config.js';
@@ -41,7 +41,34 @@ const later = (ctx, p) => {
   return safe;
 };
 
+// Browsers on these origins (e.g. the GitHub Pages site) may call the admin
+// API. They still need the admin token; CORS only lets the page ask.
+function corsHeaders(request, env) {
+  const origin = request.headers.get('origin');
+  const allowed = String(env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (!origin || !allowed.includes(origin)) return null;
+  return {
+    'access-control-allow-origin': origin,
+    'access-control-allow-methods': 'GET, POST, OPTIONS',
+    'access-control-allow-headers': 'authorization, content-type',
+    'access-control-max-age': '600',
+    vary: 'Origin',
+  };
+}
+
 export async function handle(request, env, deps = {}) {
+  const cors = new URL(request.url).pathname.startsWith('/v1/admin/') ? corsHeaders(request, env) : null;
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: cors ? 204 : 404, headers: cors ?? {} });
+  }
+  const res = await route(request, env, deps);
+  if (!cors) return res;
+  const out = new Response(res.body, res);
+  for (const [k, v] of Object.entries(cors)) out.headers.set(k, v);
+  return out;
+}
+
+async function route(request, env, deps) {
   const url = new URL(request.url);
   const path = url.pathname;
   const fetchFn = deps.fetch ?? ((input, init) => fetch(input, init));
@@ -83,6 +110,9 @@ export async function handle(request, env, deps = {}) {
       if (path === '/v1/admin/overview' && request.method === 'GET') {
         return json(await overview(s, env, now));
       }
+      if (path === '/v1/admin/pair' && request.method === 'POST') {
+        return json(await approveByCode(s, await readJson(request), now));
+      }
       const m = /^\/v1\/admin\/devices\/([0-9a-f]{32})\/([a-z]+)$/.exec(path);
       if (m && request.method === 'POST') {
         const body = await readJson(request, { optional: true });
@@ -100,10 +130,10 @@ export async function handle(request, env, deps = {}) {
     if (!device) throw new GatewayError('auth', 'Device not authorised. Pair it again.');
 
     if (path === '/v1/firmware/latest' && request.method === 'GET') {
-      return json(await firmware.latest(env, url.searchParams.get('variant') || 'calc'));
+      return json(await firmware.latest(env, url.searchParams.get('variant') || 'calc', fetchFn));
     }
     if (path.startsWith('/v1/firmware/image/') && request.method === 'GET') {
-      return await firmware.image(env, path.slice('/v1/firmware/image/'.length));
+      return await firmware.image(env, path.slice('/v1/firmware/image/'.length), fetchFn);
     }
 
     const cfg = loadConfig(env);

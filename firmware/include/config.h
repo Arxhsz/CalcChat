@@ -49,6 +49,10 @@
 #define PAIR_MAX_MS       (10UL * 60 * 1000)   // matches the gateway code TTL
 #define OTA_CONFIRM_MS    60000  // new firmware must run this long to stay
 #define OTA_LINK_IDLE_MS  15000  // abandon a link upload after this gap
+#define FW_CHECK_FIRST_MS 60000  // first automatic check after Wi-Fi is up
+#define FW_CHECK_EVERY_MS (10UL * 60 * 1000)   // then every 10 minutes
+#define FW_STAGE_IDLE_MS  30000  // download in the background after this
+                                 // long without a chat
 
 // Power.
 #define SLEEP_DEFAULT_MIN 5

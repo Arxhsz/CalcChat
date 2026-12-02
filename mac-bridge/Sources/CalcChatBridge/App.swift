@@ -347,8 +347,9 @@ struct FirmwareView: View {
                     if s == .downloading { ProgressView(value: Double(f?.percent ?? 0), total: 100) }
                     HStack {
                         Button("Check for update") { m.checkFirmware() }.disabled(s == .checking || s == .downloading)
-                        if s == .available {
-                            Button("Install") { m.installFirmware() }.buttonStyle(.borderedProminent)
+                        if s == .available || s == .staged {
+                            Button(s == .staged ? "Install (downloaded)" : "Install") { m.installFirmware() }
+                                .buttonStyle(.borderedProminent)
                         }
                     }
                 }

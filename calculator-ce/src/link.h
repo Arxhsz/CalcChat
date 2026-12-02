@@ -29,6 +29,7 @@ typedef struct {
     uint8_t  fw[3];
     uint16_t caps;
     uint8_t  wifi_state;
+    uint8_t  flags;          /* CC_FLAG_* from HELLO / PING (0 if absent) */
     clock_t  last_ok;        /* time of the last valid reply */
     clock_t  last_tx;        /* time of the last request     */
 } link_info_t;

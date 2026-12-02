@@ -51,7 +51,8 @@ String pairMessage();
 
 // Network firmware update from the gateway.
 void fwCheck();
-void fwInstall();                 // after fwCheck() found CC_FW_AVAILABLE
+void fwInstall();                 // CC_FW_AVAILABLE (download) or CC_FW_STAGED
+bool updateReady();               // CC_FLAG_UPDATE for HELLO/PING
 uint8_t fwState();                // CC_FW_*
 String fwAvailable();
 String fwMessage();

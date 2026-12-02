@@ -50,6 +50,12 @@ export class Store {
     ).bind(now).run();
   }
 
+  deviceByCode(code, now) {
+    return this.db.prepare(
+      'SELECT * FROM devices WHERE code = ? AND code_expires > ? AND token_once IS NULL',
+    ).bind(code, now).first();
+  }
+
   codeInUse(code, now) {
     return this.db.prepare(
       "SELECT 1 AS x FROM devices WHERE code = ? AND status = 'pending' AND code_expires > ?",

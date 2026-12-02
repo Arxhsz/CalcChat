@@ -48,6 +48,7 @@ void setup() {
     LOGF("CalcChat %s, wake: %s", FW_VERSION, SleepMgr::wakeCause());
 
     Settings::begin();
+    Ota::begin();
     ChatStore::begin();
     WifiMgr::begin();
     Gateway::begin();
