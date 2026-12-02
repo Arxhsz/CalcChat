@@ -20,7 +20,7 @@ It manages Wi-Fi, stores chats on flash, streams AI replies from the gateway ([d
 | Protocol codec | ✅ calcsim frames are byte-identical to `shared/frame.c` |
 | **Running on a real board** | ❌ **not yet flashed.** Everything below the line "builds" is untested on hardware |
 | Calculator UART link, sleep/wake | ❌ blocked on CE pad identification (docs/phase1-assessment.md) |
-| OTA updates | ❌ not implemented (partitions reserved) |
+| OTA updates, pairing, factory reset | ✅ build; ❌ not yet run on a board |
 
 ## Flash and first-time setup
 
@@ -35,21 +35,31 @@ cd ~/CalcChat/firmware
 PlatformIO's own Python is used because the Homebrew `pio` runs on Python 3.15, which this platform rejects.
 If the upload can't find the board, hold **BOOT**, tap **RESET**, release BOOT, and retry.
 
+The gateway URL is built in: `tools/gw_url.py` reads `backend/.gateway-url` at build time. It isn't secret. Tokens are never compiled in.
 In the monitor, type:
 
 ```
 wifi add "Your 2.4GHz WiFi" yourpassword
-gw url https://calcchat-gateway.<your-subdomain>.workers.dev
-gw token <paste the token from backend/.device-token>
-gw models
+pair                      (shows a code: approve it on the dashboard, <gateway>/admin)
 ai what is the derivative of x^3
 status
 ```
 
-`ai` streams a reply straight from the gateway. That proves Wi-Fi, TLS, the token and streaming work, all without a calculator.
+`ai` streams a reply straight from the gateway. That proves Wi-Fi, TLS, pairing and streaming work, all without a calculator.
+On the calculator, the same steps are *Networks › Scan* and *Settings › Pair calculator*.
 Settings live in NVS and survive re-flashing. `factory` (typed twice) erases everything.
 
-Alternatively, `setup` starts the phone hotspot (`CALC-XXXX`). Join it and open http://192.168.4.1 to pick a network and paste the gateway URL and token.
+`fw` checks the gateway for newer firmware, and `fw install` installs it. `factory` (typed twice) erases everything.
+
+## Over-the-air updates
+
+1. Bump `FW_VERSION` in `include/config.h`.
+2. Build with `pio run -e calc`.
+3. Stage it with `cd ../backend && npm run publish-fw -- calc`, then `npm run deploy`.
+
+Calculators then see the update under *Settings › ESP32 firmware update*. The image is SHA-256 checked before it is activated.
+If the new firmware crashes within its first 60 s, the bootloader rolls back.
+A computer can also push `firmware.bin` over the link: CalcChat Bridge for Mac, or `tools/calcsim.py` with `/flash`.
 
 ## Bench test of the calculator protocol (no calculator)
 
@@ -96,7 +106,9 @@ Note: in the `calc` build the ESP32 deep-sleeps after `sleep_min` minutes withou
 - **Protocol server** (`src/protocol/`): answers every v1 request. It replays its cached reply when the calculator retries with the same sequence number (`SEQ`), so `PROMPT` is never run twice.
 - **Gateway task** (`src/ai/`, core 0): HTTPS POST with the device token, chunked + NDJSON stream into a 4 KB reply buffer. `STREAM` reads from that buffer, so the UART link never waits on the network.
 - **Wi-Fi** (`src/net/wifi_manager.*`): up to 10 profiles in priority order, non-blocking reconnects, async scan. The Arduino core's own credential storage is disabled.
-- **Setup hotspot** (`src/net/provisioning.*`): WPA2 with a random 12-character password and a static page. Network names are inserted as text, never HTML, and the token is never sent back to the browser. The hotspot turns itself off after 10 min, or 20 s after connecting.
+- **Pairing** (`src/ai/gateway.cpp`): the ESP32 creates a random 128-bit device id and asks the gateway for a code. It polls every 3 s until the code is approved on the dashboard, then stores its own token in NVS.
+- **OTA** (`src/ota/`): one writer for network downloads and link uploads. The image goes to the inactive slot and is activated only if its SHA-256 matches. Rollback stays armed until the image has run for 60 s.
+- **USB** (`src/protocol/server.cpp`): in the `calc` build the USB port carries both the text console and protocol frames.
 - **Chats** (`src/storage/chat_store.*`): `/c/<id>.m` + `/c/<id>.t`, 20 chats max with the oldest evicted. Transcripts compact from 16 KB to 12 KB by an atomic rename. The newest ~12,000 chars are sent as context.
 - **Sleep** (`src/power/`): sleeps on `SLEEP`, after idling, or on a wake with no HELLO within 5 s. Before sleeping it reads the RX level and arms ext0 on the opposite level, so a line held low by a powered-off CE can't cause wake loops. **Provisional.**
 - **TLS roots** (`src/net/ca_roots.h`): Let's Encrypt, Google Trust Services, SSL.com and Sectigo roots from Mozilla's store. Regenerate with `tools/gen_ca_roots.py` (curl.se/ca/cacert.pem).
@@ -106,5 +118,4 @@ Note: in the `calc` build the ESP32 deep-sleeps after `sleep_min` minutes withou
 - The baud rate (115200) and wake behaviour depend on unmeasured CE hardware.
 - PSRAM is not enabled because it's unverified on these boards. `status` reports what the chip says.
 - The rate limit and quota live in the gateway. The ESP32 only shows the error text.
-- The gateway URL and token can be set from the console or the setup page, but not yet from the calculator.
-- No OTA yet. Recovery and updates are over the SuperMini's USB-C, so keep it reachable when installing.
+- Keep the SuperMini's USB-C reachable after installing anyway. OTA and rollback are untested on hardware, and USB is the recovery path.

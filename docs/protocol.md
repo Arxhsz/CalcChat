@@ -42,16 +42,18 @@ The response type is `TYPE | 0x80` with the same `SEQ`. Any request may instead 
 
 | Req | Name | Request payload | Response payload |
 |---|---|---|---|
-| 0x01 | HELLO | u8 proto, u8 model (1=CE, 2=SE), str app_ver | u8 proto, u8 fw_major, u8 fw_minor, u8 fw_patch, u16 caps, u8 wifi_state |
+| 0x01 | HELLO | u8 proto, u8 model (1=CE, 2=SE, 3=host app), str app_ver | u8 proto, u8 fw_major, u8 fw_minor, u8 fw_patch, u16 caps, u8 wifi_state |
 | 0x02 | PING | — | u8 wifi_state, u8 busy |
 | 0x03 | SLEEP | — | — (ESP32 saves state, then deep-sleeps after replying) |
 | 0x04 | SYSINFO | — | text of `key\tvalue\n` lines; the calculator displays them as-is |
+| 0x05 | FACTORY_RESET | text `ERASE` | — (after replying, erases settings, Wi-Fi, pairing and chats, then reboots) |
 | 0x10 | NET_STATUS | — | u8 wifi_state, i8 rssi, str ssid, str ip |
 | 0x11 | NET_SCAN | u8 start(1)/poll(0) | u8 scan_state, u8 count, count × { i8 rssi, u8 secure, lstr ssid } |
 | 0x12 | NET_SAVED | — | u8 count, count × { u8 index, u8 priority, lstr ssid } |
 | 0x13 | NET_FORGET | u8 index | — |
-| 0x14 | NET_PROVISION | u8 1=start, 0=stop, 2=query | u8 active, str ap_ssid, str ap_password, str url |
+| 0x14 | *(retired)* | was NET_PROVISION (phone hotspot); answers UNKNOWN_TYPE | |
 | 0x15 | NET_CONNECT | lstr ssid, lstr password | — (connection runs in the background; poll NET_STATUS) |
+| 0x16 | PAIR | u8 action: 0 status, 1 start, 2 cancel, 3 forget token | u8 pair_state, str code, str device_name, str message |
 | 0x20 | CHAT_LIST | u8 page | u8 total, u8 page, u8 count, count × { u16 id, lstr title } |
 | 0x21 | CHAT_READ | u16 id, u16 offset | u16 total, u16 offset, data… |
 | 0x22 | CHAT_RENAME | u16 id, lstr title | — |
@@ -61,6 +63,26 @@ The response type is `TYPE | 0x80` with the same `SEQ`. Any request may instead 
 | 0x32 | CANCEL | — | — |
 | 0x40 | SETTING_GET | u8 key | u8 key, text value |
 | 0x41 | SETTING_SET | u8 key, text value | u8 key, text value (as stored) |
+| 0x50 | FW_STATUS | u8 action: 0 status, 1 check gateway, 2 install | u8 fw_state, u8 percent, str current, str available, str message |
+| 0x52 | FW_BEGIN | u32 size, 32 B SHA-256 | — (starts a link upload into the inactive OTA slot) |
+| 0x53 | FW_DATA | u32 offset, ≤ 512 data bytes | u32 bytes written (a repeated block is accepted and ignored) |
+| 0x54 | FW_END | — | — (verifies SHA-256, activates, reboots after replying) |
+| 0x55 | FW_ABORT | — | — |
+
+Pair states: 0 not paired, 1 requesting a code, 2 waiting for approval (code valid 10 min), 3 paired, 4 failed (message says why).
+Firmware states: 0 idle, 1 checking, 2 up to date, 3 update available, 4 downloading/receiving, 5 verified and restarting, 6 failed.
+
+A new firmware image must run for 60 s, or reach a planned sleep or reboot, before it is confirmed. If it crashes first, the bootloader rolls back to the previous image.
+
+New error codes: 11 NOT_PAIRED, 12 UPDATE.
+Capability bits: 0x0010 OTA, 0x0020 PAIRING, 0x0040 FACTORY_RESET (0x0008 PROVISION is retired).
+
+### Transports
+
+- **TI-84 Plus CE:** internal UART, 115200 8N1 (provisional).
+- **ESP32 USB:** the `calc` firmware also answers frames on its USB port, shared with the text console (bytes outside frames go to the console). A host that sends HELLO with model 3 silences log text on that port.
+- **CE USB bridge:** the CE app's *Settings › USB bridge* relays bytes between the CE's USB port (CDC serial) and the UART, so a computer can be the master.
+- **TI-84 Plus SE:** link port (2.5 mm jack). Not implemented yet; see the SE status in the top-level README.
 
 Wi-Fi states:
 
@@ -71,7 +93,7 @@ Wi-Fi states:
 | 2 | connecting |
 | 3 | connected |
 | 4 | failed |
-| 5 | provisioning access point active |
+| 5 | *(retired: phone setup hotspot)* |
 
 STREAM flags:
 

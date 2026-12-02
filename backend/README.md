@@ -19,6 +19,12 @@ The API contract is in [docs/gateway-api.md](../docs/gateway-api.md).
 | Deployed to Cloudflare (`calcchat-gateway.<your-subdomain>.workers.dev`) | ✅ live 2026-12-01: auth, `/v1/models`, Groq `fast` and `smart` streaming (first text ~330-430 ms) |
 | Gemini, Workers AI live calls | ❌ not tested (Gemini has no key; `cf-llama` is listed but has not been called) |
 
+**Upgrading an existing gateway to 0.2.0** (pairing, dashboard, firmware updates): `bash scripts/upgrade.sh`. It creates the free D1 database, applies the schema, makes `backend/.admin-token`, deploys and checks `/v1/health`. The Groq key and existing secrets are left as they are.
+
+- **Dashboard:** `<gateway>/admin`. Paste `backend/.admin-token` into the page. It lets you approve or deny pairing codes and name, revoke or delete calculators. It shows requests per day, calculator and model, Groq's live remaining limits, and Cloudflare usage against `FREE_LIMITS`.
+- **Several calculators:** each one pairs and gets its own token and usage row. Their chats live on each calculator's own ESP32, so nothing is shared. `DEVICE_DAILY_LIMIT` (default 300) stops one calculator from using up the shared free quota.
+- **ESP32 firmware:** `npm run publish-fw -- calc` stages `firmware/.pio/build/calc/firmware.bin`, then `npm run deploy` uploads it. Paired devices can download it.
+
 One-shot setup or redeploy: `bash scripts/setup.sh`. It asks for the Groq key (hidden), then saves, deploys, stores secrets, and runs a live test.
 
 ## Free-tier safety

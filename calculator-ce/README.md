@@ -1,14 +1,15 @@
 # CalcChat for TI-84 Plus CE
 
-Native CalcChat app (`CALCHAT.8xp`, version 0.1.0). It speaks [protocol v1](../docs/protocol.md) to an ESP32 over the CE's internal UART.
+Native CalcChat app (`CALCHAT.8xp`, version 0.2.0). It speaks [protocol v1](../docs/protocol.md) to an ESP32 over the CE's internal UART.
 A built-in **demo responder** stands in for the ESP32, so the whole app can be used before any hardware is wired.
 
 ## Status
 
 | Part | State |
 |---|---|
-| Builds with CEdev v15.0 | ✅ verified. No warnings; 31.2 KB compressed. |
-| Framing, CRC, retries, demo responder | ✅ 132 host checks pass under ASan/UBSan (`make -C tests test`) |
+| Builds with CEdev v15.0 | ✅ verified. No warnings; 35.5 KB. |
+| Framing, CRC, retries, demo responder (incl. pairing/update/reset) | ✅ 158 host checks pass under ASan/UBSan (`make -C tests test`) |
+| USB bridge (srldrvce CDC device mode) | ❌ not yet run on a calculator |
 | UI on a real calculator or CEmu | ❌ **not yet run.** CEmu is not installed and needs a ROM dumped from your calculator. |
 | UART link to an ESP32 | ❌ not verified. Pads, baud and clock are unconfirmed (`docs/phase1-assessment.md`). ESP32 firmware builds (`../firmware`) but has not run on a board. |
 
@@ -38,7 +39,8 @@ The five keys under the screen are soft keys. Their labels are drawn on the bott
 | Text entry | Green ALPHA legends type letters. `[alpha]` (or `[zoom]`) cycles **abc → ABC → 123**. `[0]` or `[X,T,θ,n]` types a space. `[del]` erases. |
 | Chat | `[enter]`/`[graph]` send, `[up]`/`[down]` scroll, `[trace]` stop reply, `[window]` new chat |
 | History | `[window]` rename, `[zoom]`/`[del]` delete, `[trace]` reload |
-| Networks | `[window]` scan and join, `[zoom]` phone setup, `[trace]`/`[del]` forget |
+| Networks | `[window]` scan and join, `[trace]`/`[del]` forget |
+| Settings | Pair calculator, ESP32 firmware update, USB bridge (Mac app), Factory reset, UART tests |
 
 In letter modes, these keys type punctuation: `[3]` `'`, `[+]` `"`, `[.]` `:`, `[(-)]` `?`, `[vars]` `.`, `[stat]` `,`.
 123 mode has digits, operators, and `= < > ! ? % # & @ _ ;` on the top-row keys.
