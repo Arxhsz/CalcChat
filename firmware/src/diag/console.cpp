@@ -8,7 +8,7 @@
 #include "config.h"
 #include "diag/sysinfo.h"
 #include "net/http_stream.h"
-#include "net/provisioning.h"
+#include "ota/ota.h"
 #include "net/wifi_manager.h"
 #include "power/sleep_manager.h"
 #include "storage/chat_store.h"
@@ -22,6 +22,9 @@ String lineBuf;
 bool aiWatching = false;
 uint16_t aiShown = 0;
 bool factoryArmed = false;
+bool pairWatching = false;
+bool fwWatching = false;
+uint8_t lastPair = 0xFF, lastFw = 0xFF;
 
 // Split "a b \"c d\"" into words; quotes allow spaces (SSIDs).
 int splitArgs(const String &s, String *out, int max) {
@@ -51,13 +54,16 @@ void help() {
         "  wifi add \"<ssid>\" <pass>   save + connect (quote SSIDs with spaces)\n"
         "  wifi forget <n>            remove saved network n\n"
         "  wifi scan                  list nearby networks\n"
-        "  setup                      start phone setup hotspot\n"
+        "  pair                       pair with the gateway (shows a code)\n"
+        "  pair forget                delete this device's token\n"
         "  gw                         gateway settings\n"
         "  gw url <https://...>       set gateway URL\n"
-        "  gw token <token>           set device token (not echoed back)\n"
+        "  gw token <token>           set a token by hand (instead of pairing)\n"
         "  gw models                  fetch model list\n"
         "  ai <prompt>                ask the AI directly (not saved)\n"
         "  chats                      list stored chats\n"
+        "  fw                         firmware: check for an update\n"
+        "  fw install                 download + install it, then reboot\n"
         "  nosleep | sleep            disable sleep / sleep now\n"
         "  factory                    erase settings, Wi-Fi and chats\n"
         "  reboot");
@@ -104,13 +110,27 @@ void command(const String &raw) {
             Serial.printf("  %4d dBm  %s  %s\n", WifiMgr::scanRssi(i),
                           WifiMgr::scanSecure(i) ? "WPA " : "open", WifiMgr::scanSsid(i).c_str());
         if (!WifiMgr::scanCount()) Serial.println("  no networks (2.4 GHz only)");
-    } else if (cmd == "setup") {
-        Provision::start();
-        Serial.printf("join %s / %s, open %s\n", Provision::apSsid().c_str(),
-                      Provision::apPassword().c_str(), Provision::url().c_str());
+    } else if (cmd == "pair" && n == 1) {
+        if (!WifiMgr::connected()) { Serial.println("connect Wi-Fi first"); return; }
+        Gateway::pairStart();
+        pairWatching = true;
+        Serial.println("requesting a code...");
+    } else if (cmd == "pair" && a[1] == "forget") {
+        Gateway::pairForget();
+        Serial.println("token deleted");
+    } else if (cmd == "fw" && n == 1) {
+        Gateway::fwCheck();
+        fwWatching = true;
+        Serial.printf("running %s from %s; checking...\n", FW_VERSION, Ota::runningSlot());
+    } else if (cmd == "fw" && a[1] == "install") {
+        if (Gateway::fwState() != CC_FW_AVAILABLE) { Serial.println("run 'fw' first"); return; }
+        Gateway::fwInstall();
+        fwWatching = true;
     } else if (cmd == "gw" && n == 1) {
-        Serial.printf("url: %s\ntoken: %s\nmodel: %s\nlast error: %s\n",
-                      Settings::gatewayUrl().c_str(), Settings::hasToken() ? "set" : "not set",
+        Serial.printf("url: %s\ndevice: %s (%s)\ntoken: %s\nmodel: %s\nlast error: %s\n",
+                      Settings::gatewayUrl().c_str(), Settings::deviceId().c_str(),
+                      Settings::deviceName().length() ? Settings::deviceName().c_str() : "unnamed",
+                      Settings::hasToken() ? "set" : "not set",
                       Gateway::currentModelLabel().c_str(), Gateway::lastError().c_str());
     } else if (cmd == "gw" && a[1] == "url" && n == 3) {
         if (!parseGatewayUrl(a[2].c_str()).valid) Serial.println("invalid URL");
@@ -151,6 +171,7 @@ void command(const String &raw) {
             factoryArmed = true;
             Serial.println("erases ALL settings, Wi-Fi and chats. type 'factory' again to confirm");
         } else {
+            Ota::confirmRunning();
             Settings::factoryReset();
             ChatStore::format();
             Serial.println("erased; rebooting");
@@ -172,16 +193,30 @@ void begin() {
     Serial.println("\nCalcChat " FW_VERSION " - type 'help'");
 }
 
+void feed(char c) {
+    if (c == '\r') return;
+    if (c == '\n') {
+        command(lineBuf);
+        lineBuf = "";
+    } else if (lineBuf.length() < 300) {
+        lineBuf += c;
+    }
+}
+
 void loop() {
-    while (Serial.available()) {
-        char c = (char)Serial.read();
-        if (c == '\r') continue;
-        if (c == '\n') {
-            command(lineBuf);
-            lineBuf = "";
-        } else if (lineBuf.length() < 300) {
-            lineBuf += c;
-        }
+    if (pairWatching && Gateway::pairState() != lastPair) {
+        lastPair = Gateway::pairState();
+        if (lastPair == CC_PAIR_WAITING)
+            Serial.printf("pair code: %s  (approve it on the dashboard)\n", Gateway::pairCode().c_str());
+        else if (lastPair == CC_PAIR_PAIRED || lastPair == CC_PAIR_FAILED)
+            Serial.printf("pair: %s\n", Gateway::pairMessage().c_str());
+        if (lastPair == CC_PAIR_PAIRED || lastPair == CC_PAIR_FAILED || lastPair == CC_PAIR_NONE)
+            pairWatching = false, lastPair = 0xFF;
+    }
+    if (fwWatching && Gateway::fwState() != lastFw) {
+        lastFw = Gateway::fwState();
+        if (lastFw != CC_FW_CHECKING) Serial.printf("fw: %s\n", Gateway::fwMessage().c_str());
+        if (lastFw != CC_FW_CHECKING && lastFw != CC_FW_DOWNLOADING) fwWatching = false, lastFw = 0xFF;
     }
 
     // Print streamed AI text for the "ai" command.
@@ -207,6 +242,7 @@ void loop() {
 namespace Console {
 void begin() {}
 void loop() {}
+void feed(char) {}
 }
 
 #endif

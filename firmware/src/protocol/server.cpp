@@ -5,27 +5,52 @@
 
 #include "ai/gateway.h"
 #include "config.h"
+#include "diag/console.h"
 #include "diag/sysinfo.h"
 #include "log.h"
-#include "net/provisioning.h"
 #include "net/wifi_manager.h"
+#include "ota/ota.h"
 #include "pins.h"
 #include "power/sleep_manager.h"
 #include "storage/chat_store.h"
 #include "storage/settings.h"
 
+namespace Log {
+volatile bool quiet = false;
+}
+
 namespace {
 
-Stream *port = nullptr;
-frame_parser_t parser;
-uint8_t out[CC_MAX_FRAME];
-uint16_t outLen = 0;
+// One protocol endpoint. The calculator link is one; in calculator builds
+// the USB port is a second one, shared with the text console: bytes that
+// are not part of a frame go to the console.
+struct Link {
+    Stream *port = nullptr;
+    bool usbTap = false;          // USB shared with the console
+    frame_parser_t parser;
+    uint32_t frameStart = 0;
+    uint8_t out[CC_MAX_FRAME];
+    uint16_t outLen = 0;
+    uint8_t lastSeq = 0, lastType = 0;
+    bool haveLast = false;
+};
+
+#if CC_LINK_USB
+Link links[1];
+constexpr int LINK_COUNT = 1;
+#else
+Link links[2];                    // [0] calculator UART, [1] USB tap
+constexpr int LINK_COUNT = 2;
+#endif
+
 uint8_t resp[CC_MAX_PAYLOAD];
-uint8_t lastSeq = 0, lastType = 0;
-bool haveLast = false;
 uint32_t lastReq = 0;
 bool hello = false;
 ProtoServer::Stats st{};
+
+// Work that must happen after the reply has left the port.
+uint32_t resetAt = 0;             // factory reset
+uint32_t rebootAt = 0;            // after a verified link upload
 
 void error(pw_t *w, uint8_t *rtype, uint8_t code, const char *msg) {
     *rtype = CC_ERROR;
@@ -35,7 +60,27 @@ void error(pw_t *w, uint8_t *rtype, uint8_t code, const char *msg) {
     pw_text(w, msg);
 }
 
-void handle(uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *rtype, pw_t *w) {
+void putFwStatus(pw_t *w) {
+    uint8_t state = Gateway::fwState();
+    uint8_t pct = 0;
+    String msg = Gateway::fwMessage();
+    if (Ota::active()) {
+        state = CC_FW_DOWNLOADING;
+        pct = Ota::percent();
+        if (Ota::source() == Ota::SRC_LINK) msg = "Receiving update over the link...";
+    } else if (rebootAt) {
+        state = CC_FW_READY;
+        pct = 100;
+        msg = "Installed. Restarting...";
+    }
+    pw_u8(w, state);
+    pw_u8(w, pct);
+    pw_str(w, FW_VERSION);
+    pw_str(w, Gateway::fwAvailable().c_str());
+    pw_str(w, msg.c_str());
+}
+
+void handle(Link &link, uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *rtype, pw_t *w) {
     pr_t r;
     pr_init(&r, pl, len);
     *rtype = CC_RESPONSE(type);
@@ -43,18 +88,22 @@ void handle(uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *rtype, pw_t 
     switch (type) {
     case CC_HELLO: {
         uint8_t proto = pr_u8(&r);
+        uint8_t model = pr_u8(&r);
         if (proto != CC_PROTO_VERSION) {
             error(w, rtype, CC_ERR_VERSION, "Protocol version mismatch. Update the app.");
             break;
         }
         hello = true;
+        // A host app speaking frames over USB: keep log text off that port.
+        if (link.usbTap && model == CC_MODEL_HOST) Log::quiet = true;
         pw_u8(w, CC_PROTO_VERSION);
         pw_u8(w, FW_VERSION_MAJOR);
         pw_u8(w, FW_VERSION_MINOR);
         pw_u8(w, FW_VERSION_PATCH);
-        pw_u16(w, CC_CAP_WIFI | CC_CAP_CHAT_STORE | CC_CAP_STREAMING | CC_CAP_PROVISION);
+        pw_u16(w, CC_CAP_WIFI | CC_CAP_CHAT_STORE | CC_CAP_STREAMING | CC_CAP_OTA |
+                      CC_CAP_PAIRING | CC_CAP_FACTORY_RESET);
         pw_u8(w, WifiMgr::state());
-        LOGF("calc: HELLO");
+        LOGF("%s: HELLO (model %u)", link.usbTap ? "usb" : "calc", model);
         break;
     }
 
@@ -72,6 +121,19 @@ void handle(uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *rtype, pw_t 
         Sysinfo::build(s);
         if (s.size() > CC_MAX_PAYLOAD) s.resize(CC_MAX_PAYLOAD);
         pw_bytes(w, s.data(), (uint16_t)s.size());
+        break;
+    }
+
+    case CC_FACTORY_RESET: {
+        uint16_t n;
+        const uint8_t *word = pr_rest(&r, &n);
+        if (n != 5 || memcmp(word, "ERASE", 5) != 0) {
+            error(w, rtype, CC_ERR_BAD_PAYLOAD, "Confirmation word missing.");
+            break;
+        }
+        resetAt = millis() + 300;
+        if (!resetAt) resetAt = 1;
+        LOGF("factory reset requested");
         break;
     }
 
@@ -125,17 +187,6 @@ void handle(uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *rtype, pw_t 
         break;
     }
 
-    case CC_NET_PROVISION: {
-        uint8_t action = pr_u8(&r);
-        if (action == 1) Provision::start();
-        else if (action == 0) Provision::stop();
-        pw_u8(w, Provision::active());
-        pw_str(w, Provision::apSsid().c_str());
-        pw_str(w, Provision::apPassword().c_str());
-        pw_str(w, Provision::url().c_str());
-        break;
-    }
-
     case CC_NET_CONNECT: {
         char ssid[CC_MAX_SSID + 1], pass[CC_MAX_WIFI_PASS + 1];
         pr_lstr(&r, ssid, sizeof ssid);
@@ -143,6 +194,26 @@ void handle(uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *rtype, pw_t 
         if (r.err || !ssid[0] || !WifiMgr::connectTo(ssid, pass))
             error(w, rtype, CC_ERR_BAD_PAYLOAD, "Bad network request.");
         memset(pass, 0, sizeof pass);
+        break;
+    }
+
+    case CC_PAIR: {
+        uint8_t action = pr_u8(&r);
+        if (action == CC_PAIR_ACT_START) {
+            if (!WifiMgr::connected()) {
+                error(w, rtype, CC_ERR_NO_WIFI, "Connect to Wi-Fi first.");
+                break;
+            }
+            Gateway::pairStart();
+        } else if (action == CC_PAIR_ACT_CANCEL) {
+            Gateway::pairCancel();
+        } else if (action == CC_PAIR_ACT_FORGET) {
+            Gateway::pairForget();
+        }
+        pw_u8(w, Gateway::pairState());
+        pw_str(w, Gateway::pairCode().c_str());
+        pw_str(w, Settings::deviceName().c_str());
+        pw_str(w, Gateway::pairMessage().c_str());
         break;
     }
 
@@ -207,12 +278,16 @@ void handle(uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *rtype, pw_t 
             error(w, rtype, CC_ERR_BUSY, "Still answering.");
             break;
         }
+        if (Ota::active() || Gateway::fwState() == CC_FW_DOWNLOADING) {
+            error(w, rtype, CC_ERR_BUSY, "Updating firmware. Try again after.");
+            break;
+        }
         if (!WifiMgr::connected()) {
             error(w, rtype, CC_ERR_NO_WIFI, "Wi-Fi not connected. Open Networks.");
             break;
         }
         if (!Gateway::configured()) {
-            error(w, rtype, CC_ERR_AI, "Gateway not set up. Use Networks > Phone.");
+            error(w, rtype, CC_ERR_NOT_PAIRED, "Not paired. Open Settings > Pair calculator.");
             break;
         }
         std::string prompt((const char *)text, n);
@@ -233,7 +308,7 @@ void handle(uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *rtype, pw_t 
         ChatStore::loadAll(chatId, transcript);
         Gateway::startChat(chatId, Gateway::buildChatBody(transcript));
         pw_u16(w, chatId);
-        LOGF("calc: PROMPT chat %u (%u chars)", chatId, n);
+        LOGF("PROMPT chat %u (%u chars)", chatId, n);
         break;
     }
 
@@ -292,6 +367,89 @@ void handle(uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *rtype, pw_t 
         break;
     }
 
+    case CC_FW_STATUS: {
+        uint8_t action = pr_u8(&r);
+        if (action == CC_FW_ACT_CHECK || action == CC_FW_ACT_INSTALL) {
+            if (Ota::active()) {
+                error(w, rtype, CC_ERR_BUSY, "An update is already running.");
+                break;
+            }
+            if (!WifiMgr::connected()) {
+                error(w, rtype, CC_ERR_NO_WIFI, "Connect to Wi-Fi first.");
+                break;
+            }
+            if (!Gateway::configured()) {
+                error(w, rtype, CC_ERR_NOT_PAIRED, "Pair this calculator first.");
+                break;
+            }
+            if (action == CC_FW_ACT_CHECK) Gateway::fwCheck();
+            else if (Gateway::fwState() == CC_FW_AVAILABLE) Gateway::fwInstall();
+            else {
+                error(w, rtype, CC_ERR_UPDATE, "Check for updates first.");
+                break;
+            }
+        }
+        putFwStatus(w);
+        break;
+    }
+
+    case CC_FW_BEGIN: {
+        uint32_t size = pr_u32(&r);
+        uint16_t n;
+        const uint8_t *sha = pr_rest(&r, &n);
+        String err;
+        if (r.err || n != 32) {
+            error(w, rtype, CC_ERR_BAD_PAYLOAD, "Need size and SHA-256.");
+            break;
+        }
+        if (Gateway::fwState() == CC_FW_DOWNLOADING || Gateway::busy()) {
+            error(w, rtype, CC_ERR_BUSY, "Busy. Try again shortly.");
+            break;
+        }
+        if (!Ota::begin(size, sha, Ota::SRC_LINK, err)) error(w, rtype, CC_ERR_UPDATE, err.c_str());
+        break;
+    }
+
+    case CC_FW_DATA: {
+        uint32_t off = pr_u32(&r);
+        uint16_t n;
+        const uint8_t *data = pr_rest(&r, &n);
+        String err;
+        if (r.err || n == 0 || n > CC_FW_BLOCK) {
+            error(w, rtype, CC_ERR_BAD_PAYLOAD, "Bad block.");
+            break;
+        }
+        if (Ota::source() != Ota::SRC_LINK) {
+            error(w, rtype, CC_ERR_UPDATE, "No link upload in progress.");
+            break;
+        }
+        if (!Ota::write(off, data, n, err)) {
+            error(w, rtype, CC_ERR_UPDATE, err.c_str());
+            break;
+        }
+        pw_u32(w, Ota::written());
+        break;
+    }
+
+    case CC_FW_END: {
+        String err;
+        if (Ota::source() != Ota::SRC_LINK) {
+            error(w, rtype, CC_ERR_UPDATE, "No link upload in progress.");
+            break;
+        }
+        if (!Ota::finish(err)) {
+            error(w, rtype, CC_ERR_UPDATE, err.c_str());
+            break;
+        }
+        rebootAt = millis() + 500;
+        if (!rebootAt) rebootAt = 1;
+        break;
+    }
+
+    case CC_FW_ABORT:
+        if (Ota::source() == Ota::SRC_LINK) Ota::abort();
+        break;
+
     default:
         error(w, rtype, CC_ERR_UNKNOWN_TYPE, "Unknown request.");
         break;
@@ -300,30 +458,63 @@ void handle(uint8_t type, const uint8_t *pl, uint16_t len, uint8_t *rtype, pw_t 
     if (w->overflow) error(w, rtype, CC_ERR_BAD_PAYLOAD, "Reply too large.");
 }
 
-void onFrame() {
-    uint8_t type = FRAME_TYPE(&parser);
-    uint8_t seq = FRAME_SEQ(&parser);
+void onFrame(Link &link) {
+    frame_parser_t &p = link.parser;
+    uint8_t type = FRAME_TYPE(&p);
+    uint8_t seq = FRAME_SEQ(&p);
     st.frames++;
     lastReq = millis();
     SleepMgr::noteActivity();
 
-    // Calculator retry of the previous request: resend the cached reply so
-    // non-idempotent requests (PROMPT, DELETE) are not executed twice.
-    if (haveLast && type != CC_HELLO && seq == lastSeq && type == lastType) {
+    // Retry of the previous request on this link: resend the cached reply
+    // so non-idempotent requests (PROMPT, DELETE, FW_DATA) run once.
+    if (link.haveLast && type != CC_HELLO && seq == link.lastSeq && type == link.lastType) {
         st.replays++;
-        port->write(out, outLen);
+        link.port->write(link.out, link.outLen);
         return;
     }
 
     pw_t w;
     uint8_t rtype;
     pw_init(&w, resp, sizeof resp);
-    handle(type, FRAME_PAYLOAD(&parser), FRAME_LEN(&parser), &rtype, &w);
-    outLen = frame_encode(out, rtype, seq, resp, w.len);
-    lastSeq = seq;
-    lastType = type;
-    haveLast = true;
-    port->write(out, outLen);
+    handle(link, type, FRAME_PAYLOAD(&p), FRAME_LEN(&p), &rtype, &w);
+    link.outLen = frame_encode(link.out, rtype, seq, resp, w.len);
+    link.lastSeq = seq;
+    link.lastType = type;
+    link.haveLast = true;
+    link.port->write(link.out, link.outLen);
+}
+
+void pollLink(Link &link) {
+    // Bounded work per call so Wi-Fi and the gateway keep running.
+    for (int budget = 0; budget < 1024 && link.port->available() > 0; budget++) {
+        int b = link.port->read();
+        if (b < 0) break;
+        frame_parser_t &p = link.parser;
+
+        if (link.usbTap) {
+            // Between frames, anything but SOF is console text.
+            if (p.pos == 0 && b != CC_SOF) {
+                Console::feed((char)b);
+                continue;
+            }
+            if (p.pos == 0) link.frameStart = millis();
+        }
+        if (frame_parser_feed(&p, (uint8_t)b)) {
+            onFrame(link);
+            frame_parser_reset(&p);
+        }
+    }
+    // A stray SOF typed at the console must not swallow it forever.
+    if (link.usbTap && link.parser.pos && millis() - link.frameStart > 500)
+        frame_parser_reset(&link.parser);
+}
+
+void initLink(Link &link, Stream *port, bool usbTap) {
+    link.port = port;
+    link.usbTap = usbTap;
+    frame_parser_reset(&link.parser);
+    link.parser.crc_errors = 0;
 }
 
 } // namespace
@@ -332,14 +523,13 @@ namespace ProtoServer {
 
 void begin() {
 #if CC_LINK_USB
-    port = &Serial;   // bench: protocol over the USB CDC port
+    initLink(links[0], &Serial, false);   // bench: protocol only on USB
 #else
     Serial1.setRxBufferSize(CALC_RX_BUFFER);
     Serial1.begin(CALC_BAUD, SERIAL_8N1, PIN_CALC_RX, PIN_CALC_TX);
-    port = &Serial1;
+    initLink(links[0], &Serial1, false);
+    initLink(links[1], &Serial, true);
 #endif
-    frame_parser_reset(&parser);
-    parser.crc_errors = 0;
 }
 
 void end() {
@@ -352,20 +542,40 @@ void end() {
 }
 
 void poll() {
-    // Bounded work per call so Wi-Fi and the web server keep running.
-    for (int budget = 0; budget < 1024 && port->available() > 0; budget++) {
-        int b = port->read();
-        if (b < 0) break;
-        if (frame_parser_feed(&parser, (uint8_t)b)) {
-            onFrame();
-            frame_parser_reset(&parser);
-        }
+    uint16_t crc = 0;
+    for (int i = 0; i < LINK_COUNT; i++) {
+        pollLink(links[i]);
+        crc += links[i].parser.crc_errors;
     }
-    st.crcErrors = parser.crc_errors;
+    st.crcErrors = crc;
+
+    // A link upload that went quiet (host unplugged): free the slot.
+    if (Ota::source() == Ota::SRC_LINK && millis() - Ota::lastWriteMs() > OTA_LINK_IDLE_MS) {
+        LOGF("ota: link upload timed out");
+        Ota::abort();
+    }
+
+    uint32_t now = millis();
+    if (resetAt && (int32_t)(now - resetAt) >= 0) {
+        resetAt = 0;
+        Ota::confirmRunning();
+        Settings::factoryReset();
+        ChatStore::format();
+        LOGF("factory reset done; rebooting");
+        delay(50);
+        ESP.restart();
+    }
+    if (rebootAt && (int32_t)(now - rebootAt) >= 0) {
+        rebootAt = 0;
+        LOGF("rebooting into the new firmware");
+        delay(50);
+        ESP.restart();
+    }
 }
 
 uint32_t lastRequestMs() { return lastReq; }
 bool helloSeen() { return hello; }
 const Stats &stats() { return st; }
+bool busy() { return Ota::active() || resetAt || rebootAt; }
 
 } // namespace ProtoServer

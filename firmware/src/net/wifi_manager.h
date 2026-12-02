@@ -32,7 +32,4 @@ String scanSsid(int i);
 int8_t scanRssi(int i);
 bool scanSecure(int i);
 
-// Provisioning AP is active (reported as CC_WIFI_PROVISIONING).
-void setProvisioning(bool on);
-
 } // namespace WifiMgr

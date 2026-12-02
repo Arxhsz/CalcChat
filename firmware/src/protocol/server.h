@@ -1,5 +1,6 @@
 // CalcChat protocol v1 responder (calculator = master, ESP32 = responder).
-// Transport: UART1 on GPIO4/5 (calc build) or USB CDC (bench build).
+// Transports: calc build = UART1 on GPIO4/5 plus the USB port (shared with
+// the text console); bench build = USB only.
 #pragma once
 
 #include <Arduino.h>
@@ -12,6 +13,7 @@ void poll();                     // call every loop()
 
 uint32_t lastRequestMs();        // 0 = none since boot
 bool helloSeen();
+bool busy();                     // update or reset in progress: stay awake
 
 struct Stats {
     uint32_t frames;

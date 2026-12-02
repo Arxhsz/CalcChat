@@ -52,14 +52,16 @@ enum cc_type {
     CC_PING          = 0x02, /* (empty)                                    */
     CC_SLEEP         = 0x03, /* (empty)                                    */
     CC_SYSINFO       = 0x04, /* (empty) -> "key\tvalue\n" text lines        */
+    CC_FACTORY_RESET = 0x05, /* "ERASE" -> reply, then erase + reboot      */
 
     /* network */
     CC_NET_STATUS    = 0x10,
     CC_NET_SCAN      = 0x11, /* u8 start(1)/poll(0)                        */
     CC_NET_SAVED     = 0x12,
     CC_NET_FORGET    = 0x13, /* u8 index                                   */
-    CC_NET_PROVISION = 0x14, /* u8 start(1)/stop(0)/query(2)              */
+    /* 0x14 was NET_PROVISION (phone hotspot); retired, do not reuse.      */
     CC_NET_CONNECT   = 0x15, /* lstr ssid, lstr password                   */
+    CC_PAIR          = 0x16, /* u8 action (CC_PAIR_ACT_*)                  */
 
     /* chats */
     CC_CHAT_LIST     = 0x20, /* u8 page                                    */
@@ -76,21 +78,31 @@ enum cc_type {
     CC_SETTING_GET   = 0x40, /* u8 key                                     */
     CC_SETTING_SET   = 0x41, /* u8 key, text value                         */
 
+    /* ESP32 firmware update */
+    CC_FW_STATUS     = 0x50, /* u8 action (CC_FW_ACT_*)                    */
+    CC_FW_BEGIN      = 0x52, /* u32 size, 32 B sha256: start a link upload  */
+    CC_FW_DATA       = 0x53, /* u32 offset, data... (<= CC_FW_BLOCK bytes)  */
+    CC_FW_END        = 0x54, /* (empty): verify, activate, reboot           */
+    CC_FW_ABORT      = 0x55, /* (empty)                                    */
+
     CC_ERROR         = 0xFF  /* response only: u8 code, text message       */
 };
 
 /* HELLO model byte */
 enum cc_model {
     CC_MODEL_CE = 1,
-    CC_MODEL_SE = 2
+    CC_MODEL_SE = 2,
+    CC_MODEL_HOST = 3   /* desktop bridge app (CalcChat Bridge for Mac) */
 };
 
 /* HELLO response capability bits */
 #define CC_CAP_WIFI           0x0001u
 #define CC_CAP_CHAT_STORE     0x0002u
 #define CC_CAP_STREAMING      0x0004u
-#define CC_CAP_PROVISION      0x0008u
-#define CC_CAP_OTA            0x0010u
+/* 0x0008 was CC_CAP_PROVISION (retired) */
+#define CC_CAP_OTA            0x0010u /* FW_STATUS / FW_BEGIN..END     */
+#define CC_CAP_PAIRING        0x0020u /* PAIR                            */
+#define CC_CAP_FACTORY_RESET  0x0040u
 #define CC_CAP_DEMO           0x8000u /* responder is a simulator          */
 
 /* Wi-Fi state byte (HELLO / PING / NET_STATUS responses) */
@@ -100,8 +112,42 @@ enum cc_wifi_state {
     CC_WIFI_CONNECTING   = 2,
     CC_WIFI_CONNECTED    = 3,
     CC_WIFI_FAILED       = 4,
-    CC_WIFI_PROVISIONING = 5
+    CC_WIFI_PROVISIONING = 5    /* retired; never sent by current firmware */
 };
+
+/* PAIR: action byte, and the response
+ *   u8 state, str code, str device_name, str message */
+enum cc_pair_action {
+    CC_PAIR_ACT_STATUS = 0,
+    CC_PAIR_ACT_START  = 1,   /* get a code from the gateway             */
+    CC_PAIR_ACT_CANCEL = 2,   /* stop waiting for approval               */
+    CC_PAIR_ACT_FORGET = 3    /* delete this device's token              */
+};
+enum cc_pair_state {
+    CC_PAIR_NONE      = 0,    /* no token                                */
+    CC_PAIR_REQUEST   = 1,    /* asking the gateway for a code           */
+    CC_PAIR_WAITING   = 2,    /* code shown, waiting for approval        */
+    CC_PAIR_PAIRED    = 3,
+    CC_PAIR_FAILED    = 4     /* message says why                        */
+};
+
+/* FW_STATUS: action byte, and the response
+ *   u8 state, u8 percent, str current, str available, str message */
+enum cc_fw_action {
+    CC_FW_ACT_STATUS  = 0,
+    CC_FW_ACT_CHECK   = 1,    /* ask the gateway for the latest version  */
+    CC_FW_ACT_INSTALL = 2     /* download + install the available one    */
+};
+enum cc_fw_state {
+    CC_FW_IDLE        = 0,
+    CC_FW_CHECKING    = 1,
+    CC_FW_CURRENT     = 2,    /* already up to date                      */
+    CC_FW_AVAILABLE   = 3,
+    CC_FW_DOWNLOADING = 4,    /* network download or link upload         */
+    CC_FW_READY       = 5,    /* verified; rebooting into it             */
+    CC_FW_FAILED      = 6
+};
+#define CC_FW_BLOCK           512u  /* max data bytes per FW_DATA         */
 
 /* NET_SCAN response status byte */
 enum cc_scan_state {
@@ -139,7 +185,9 @@ enum cc_error {
     CC_ERR_QUOTA        = 7,
     CC_ERR_NOT_FOUND    = 8,
     CC_ERR_STORAGE      = 9,
-    CC_ERR_VERSION      = 10
+    CC_ERR_VERSION      = 10,
+    CC_ERR_NOT_PAIRED   = 11,
+    CC_ERR_UPDATE       = 12
 };
 
 /* ---- CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF, no reflection) ---- */

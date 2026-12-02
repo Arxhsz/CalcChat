@@ -6,11 +6,18 @@ exactly like the TI-84 Plus CE app does (master, retries, STREAM polling).
   calc build via USB-UART adapter: python3 tools/calcsim.py /dev/cu.usbserial-XXXX
                                    (adapter TX->GPIO4, RX->GPIO5, GND->GND, 3.3 V logic)
 
-Type a message to chat. Commands: /info /wifi /scan /join <n> /setup /saved
+The calc build also answers frames on its own USB port (shared with the
+text console), so the first form works with either build.
+
+Type a message to chat. Commands: /info /wifi /scan /join <n> /saved
 /chats /open <id> /new /models /model <label> /ping /quit
+/pair (get a code, wait for dashboard approval)   /unpair
+/fw (check gateway)  /fwinstall  /flash <firmware.bin> (upload over this link)
+/factory (erase everything on the ESP32)
 Self-test of the codec (no hardware): python3 tools/calcsim.py --selftest
 Requires: pip install pyserial
 """
+import hashlib
 import struct
 import sys
 import time
@@ -18,10 +25,16 @@ import time
 SOF, VER = 0xA5, 1
 MAX_PAYLOAD = 600
 T = dict(HELLO=0x01, PING=0x02, SLEEP=0x03, SYSINFO=0x04, NET_STATUS=0x10, NET_SCAN=0x11,
-         NET_SAVED=0x12, NET_FORGET=0x13, NET_PROVISION=0x14, NET_CONNECT=0x15,
+         FACTORY_RESET=0x05,
+         NET_SAVED=0x12, NET_FORGET=0x13, NET_CONNECT=0x15, PAIR=0x16,
          CHAT_LIST=0x20, CHAT_READ=0x21, CHAT_RENAME=0x22, CHAT_DELETE=0x23,
-         PROMPT=0x30, STREAM=0x31, CANCEL=0x32, SETTING_GET=0x40, SETTING_SET=0x41, ERROR=0xFF)
-WIFI = ['off', 'not set up', 'connecting', 'connected', 'failed', 'setup mode']
+         PROMPT=0x30, STREAM=0x31, CANCEL=0x32, SETTING_GET=0x40, SETTING_SET=0x41,
+         FW_STATUS=0x50, FW_BEGIN=0x52, FW_DATA=0x53, FW_END=0x54, FW_ABORT=0x55, ERROR=0xFF)
+PAIR_STATES = ['not paired', 'requesting', 'waiting', 'paired', 'failed']
+FW_STATES = ['idle', 'checking', 'up to date', 'available', 'downloading', 'ready', 'failed']
+FW_BLOCK = 512
+MODEL_HOST = 3
+WIFI = ['off', 'not set up', 'connecting', 'connected', 'failed', 'setup mode (retired)']
 DONE, ERR, TRUNC, IDLE = 1, 2, 4, 8
 
 
@@ -126,7 +139,7 @@ class Link:
         last = None
         for _ in range(3):   # covers wake from deep sleep
             try:
-                pl = self.request(T['HELLO'], bytes([1, 1]) + b'calcsim\0')
+                pl = self.request(T['HELLO'], bytes([1, MODEL_HOST]) + b'calcsim\0')
                 proto, ma, mi, pa = pl[0], pl[1], pl[2], pl[3]
                 caps = struct.unpack_from('<H', pl, 4)[0]
                 return f'protocol v{proto}, firmware {ma}.{mi}.{pa}, caps 0x{caps:04x}, wifi {WIFI[pl[6]]}'
@@ -142,6 +155,39 @@ def cstrs(pl: bytes, start: int, count: int):
         out.append(pl[i:j].decode('ascii', 'replace'))
         i = j + 1
     return out
+
+
+def pair_status(pl):
+    code, name, msg = cstrs(pl, 1, 3)
+    return PAIR_STATES[pl[0]], code, name, msg
+
+
+def fw_status(pl):
+    cur, avail, msg = cstrs(pl, 2, 3)
+    return FW_STATES[pl[0]], pl[1], cur, avail, msg
+
+
+def flash(link: Link, path: str):
+    image = open(path, 'rb').read()
+    digest = hashlib.sha256(image).digest()
+    print(f'  {len(image)} bytes, sha256 {digest.hex()[:16]}...')
+    link.request(T['FW_BEGIN'], struct.pack('<I', len(image)) + digest, timeout=3)
+    t0, off = time.monotonic(), 0
+    try:
+        while off < len(image):
+            block = image[off:off + FW_BLOCK]
+            pl = link.request(T['FW_DATA'], struct.pack('<I', off) + block, timeout=1)
+            off = struct.unpack_from('<I', pl)[0]
+            if off // FW_BLOCK % 64 == 0:
+                print(f'\r  {off * 100 // len(image):3d}%', end='', flush=True)
+    except BaseException:
+        try:
+            link.request(T['FW_ABORT'])
+        except Exception:
+            pass
+        raise
+    link.request(T['FW_END'], timeout=5)
+    print(f'\r  100% in {time.monotonic() - t0:.0f} s; verified, ESP32 is rebooting')
 
 
 def stream_reply(link: Link):
@@ -224,10 +270,32 @@ def repl(port):
                     idx, n = pl[i], pl[i + 2]
                     print(f'  {idx}: {pl[i + 3:i + 3 + n].decode()}')
                     i += 3 + n
-            elif line == '/setup':
-                pl = link.request(T['NET_PROVISION'], b'\1')
-                ssid, pw, url = cstrs(pl, 1, 3)
-                print(f'  join Wi-Fi "{ssid}" password "{pw}", then open {url}')
+            elif line == '/pair':
+                st = pair_status(link.request(T['PAIR'], b'\1'))
+                shown = ''
+                while st[0] in ('requesting', 'waiting'):
+                    if st[1] and st[1] != shown:
+                        shown = st[1]
+                        print(f'  code {shown}: approve it on the dashboard (Ctrl+C stops)')
+                    time.sleep(1)
+                    st = pair_status(link.request(T['PAIR'], b'\0'))
+                print(f'  {st[0]}: {st[3]} {st[2]}')
+            elif line == '/unpair':
+                print('  ', pair_status(link.request(T['PAIR'], b'\3'))[3])
+            elif line in ('/fw', '/fwinstall'):
+                st = fw_status(link.request(T['FW_STATUS'], b'\1' if line == '/fw' else b'\2'))
+                while st[0] in ('checking', 'downloading'):
+                    time.sleep(1)
+                    st = fw_status(link.request(T['FW_STATUS'], b'\0'))
+                    if st[0] == 'downloading':
+                        print(f'\r  {st[1]:3d}%', end='', flush=True)
+                print(f'\n  {st[0]}: running {st[2]}, latest {st[3] or "-"}. {st[4]}')
+            elif line.startswith('/flash '):
+                flash(link, line[7:].strip())
+            elif line == '/factory':
+                if input('  erase ALL settings, Wi-Fi, pairing and chats? type ERASE: ') == 'ERASE':
+                    link.request(T['FACTORY_RESET'], b'ERASE')
+                    print('  erasing; the ESP32 reboots')
             elif line == '/chats':
                 pl = link.request(T['CHAT_LIST'], b'\0')
                 i = 3
@@ -267,7 +335,7 @@ def repl(port):
                 pl = link.request(T['PROMPT'], struct.pack('<H', chat_id) + text)
                 chat_id = struct.unpack_from('<H', pl)[0]
                 stream_reply(link)
-        except (RemoteError, TimeoutError, RuntimeError, ValueError, IndexError) as e:
+        except (RemoteError, TimeoutError, RuntimeError, ValueError, IndexError, OSError) as e:
             print(f'  {e}')
     try:
         link.request(T['SLEEP'])

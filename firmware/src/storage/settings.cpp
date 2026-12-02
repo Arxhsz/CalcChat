@@ -3,6 +3,8 @@
 #include <Preferences.h>
 #include <nvs_flash.h>
 
+#include <esp_random.h>
+
 #include "config.h"
 
 namespace {
@@ -15,8 +17,24 @@ void begin() {
     prefs.begin("calcchat", false);
 }
 
-String gatewayUrl() { return prefs.getString("gw_url", ""); }
+String gatewayUrl() {
+    String u = prefs.getString("gw_url", "");
+    return u.length() ? u : String(CC_DEFAULT_GW_URL);
+}
+
+String deviceId() {
+    String id = prefs.getString("dev_id", "");
+    if (id.length() == 32) return id;
+    char buf[33];
+    for (int i = 0; i < 4; i++) snprintf(buf + i * 8, 9, "%08lx", (unsigned long)esp_random());
+    id = buf;
+    prefs.putString("dev_id", id);
+    return id;
+}
 void setGatewayUrl(const String &url) { prefs.putString("gw_url", url); }
+
+String deviceName() { return prefs.getString("dev_name", ""); }
+void setDeviceName(const String &n) { prefs.putString("dev_name", n); }
 
 String token() { return prefs.getString("gw_token", ""); }
 bool hasToken() { return prefs.getString("gw_token", "").length() >= 16; }

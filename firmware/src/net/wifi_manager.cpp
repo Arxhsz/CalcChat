@@ -31,7 +31,6 @@ int attemptIdx = 0;
 uint32_t phaseStart = 0;
 uint32_t connectedAt = 0;
 bool lastFailed = false;
-bool provisioning = false;
 bool radioOn = false;
 
 ScanItem scanItems[16];
@@ -72,7 +71,7 @@ void ensureRadio() {
     WiFi.persistent(false);         // credentials live in our NVS namespace only
     WiFi.setAutoReconnect(false);   // this state machine reconnects
     WiFi.setHostname("calcchat");
-    WiFi.mode(provisioning ? WIFI_AP_STA : WIFI_STA);
+    WiFi.mode(WIFI_STA);
     radioOn = true;
 }
 
@@ -207,7 +206,6 @@ bool connected() { return phase == CONNECTED && WiFi.status() == WL_CONNECTED; }
 
 uint8_t state() {
     if (connected()) return CC_WIFI_CONNECTED;
-    if (provisioning) return CC_WIFI_PROVISIONING;
     if (profileN == 0) return CC_WIFI_NO_PROFILE;
     if (phase == ATTEMPT) return CC_WIFI_CONNECTING;
     if (lastFailed) return CC_WIFI_FAILED;
@@ -279,16 +277,5 @@ int scanCount() { return scanN; }
 String scanSsid(int i) { return (i >= 0 && i < scanN) ? scanItems[i].ssid : String(""); }
 int8_t scanRssi(int i) { return (i >= 0 && i < scanN) ? scanItems[i].rssi : 0; }
 bool scanSecure(int i) { return (i >= 0 && i < scanN) && scanItems[i].secure; }
-
-void setProvisioning(bool on) {
-    provisioning = on;
-    if (on) {
-        radioOn = false;     // re-enter with AP+STA
-        ensureRadio();
-        WiFi.mode(WIFI_AP_STA);
-    } else if (radioOn) {
-        WiFi.mode(WIFI_STA);
-    }
-}
 
 } // namespace WifiMgr

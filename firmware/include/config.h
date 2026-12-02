@@ -17,7 +17,12 @@
 #define CALC_BAUD         115200
 #define CALC_RX_BUFFER    2048
 
-// Gateway defaults; the URL and token are stored in NVS, never compiled in.
+// Gateway. The token is stored in NVS (from pairing), never compiled in.
+// The URL is not secret: builds bake in backend/.gateway-url as the default
+// (tools/gw_url.py); NVS overrides it.
+#ifndef CC_DEFAULT_GW_URL
+#define CC_DEFAULT_GW_URL ""
+#endif
 #define GW_CONNECT_MS     10000
 #define GW_FIRST_BYTE_MS  30000  // gateway itself times out at 25 s
 #define GW_IDLE_MS        30000
@@ -33,8 +38,12 @@
 #define WIFI_MAX_PROFILES CC_MAX_SAVED_NETS    // 10
 #define WIFI_ATTEMPT_MS   12000
 #define WIFI_RETRY_MS     30000
-#define PROVISION_MAX_MS  (10UL * 60 * 1000)   // setup hotspot auto-off
-#define PROVISION_LINGER_MS 20000              // keep AP after success
+
+// Pairing and updates.
+#define PAIR_POLL_MS      3000
+#define PAIR_MAX_MS       (10UL * 60 * 1000)   // matches the gateway code TTL
+#define OTA_CONFIRM_MS    60000  // new firmware must run this long to stay
+#define OTA_LINK_IDLE_MS  15000  // abandon a link upload after this gap
 
 // Power.
 #define SLEEP_DEFAULT_MIN 5

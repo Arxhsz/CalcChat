@@ -6,7 +6,7 @@
 #include "ai/gateway.h"
 #include "config.h"
 #include "log.h"
-#include "net/provisioning.h"
+#include "ota/ota.h"
 #include "net/wifi_manager.h"
 #include "pins.h"
 #include "protocol/server.h"
@@ -25,7 +25,7 @@ uint32_t sleepAt = 0;        // 0 = not requested
 void goToSleep(const char *why) {
     LOGF("sleep: %s", why);
     Gateway::cancel();
-    Provision::stop();
+    Ota::confirmRunning();      // reaching a planned sleep means this build works
     WifiMgr::shutdown();
     ProtoServer::end();
 
@@ -82,7 +82,8 @@ void loop() {
 
     // Idle: no requests for the configured time.
     uint32_t idleMs = (uint32_t)Settings::sleepMinutes() * 60000UL;
-    if (now - lastActivity > idleMs && !Gateway::busy() && !Provision::active()) {
+    if (now - lastActivity > idleMs && !Gateway::busy() && !ProtoServer::busy() &&
+        Gateway::pairState() != CC_PAIR_WAITING && Gateway::fwState() != CC_FW_DOWNLOADING) {
         goToSleep("idle timeout");
     }
 }

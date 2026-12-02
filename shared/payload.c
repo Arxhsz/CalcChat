@@ -24,6 +24,12 @@ void pw_u16(pw_t *w, uint16_t v)
     pw_u8(w, (uint8_t)(v >> 8));
 }
 
+void pw_u32(pw_t *w, uint32_t v)
+{
+    pw_u16(w, (uint16_t)(v & 0xFFFF));
+    pw_u16(w, (uint16_t)(v >> 16));
+}
+
 void pw_bytes(pw_t *w, const void *data, uint16_t n)
 {
     if ((uint32_t)w->len + n > w->cap) {
@@ -81,6 +87,12 @@ uint16_t pr_u16(pr_t *r)
     uint16_t lo = pr_u8(r);
     uint16_t hi = pr_u8(r);
     return (uint16_t)(lo | (hi << 8));
+}
+
+uint32_t pr_u32(pr_t *r)
+{
+    uint32_t lo = pr_u16(r);
+    return lo | ((uint32_t)pr_u16(r) << 16);
 }
 
 void pr_str(pr_t *r, char *dst, uint16_t cap)

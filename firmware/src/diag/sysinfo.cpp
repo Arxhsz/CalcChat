@@ -6,6 +6,7 @@
 #include "config.h"
 #include "net/http_stream.h"
 #include "net/wifi_manager.h"
+#include "ota/ota.h"
 #include "power/sleep_manager.h"
 #include "protocol/server.h"
 #include "storage/chat_store.h"
@@ -26,7 +27,8 @@ void build(std::string &out) {
     };
 
     out.clear();
-    add("Firmware", "%s", FW_VERSION);
+    add("Firmware", "%s (%s%s)", FW_VERSION, Ota::runningSlot(),
+        Ota::runningUnconfirmed() ? ", trial" : "");
     add("Chip", "%s rev %u", ESP.getChipModel(), (unsigned)ESP.getChipRevision());
     add("Flash", "%u KB", (unsigned)(ESP.getFlashChipSize() / 1024));
     add("PSRAM", "%s", psramFound() ? (String(ESP.getPsramSize() / 1024) + " KB").c_str() : "none/disabled");
@@ -52,7 +54,9 @@ void build(std::string &out) {
 
     GatewayUrl g = parseGatewayUrl(Settings::gatewayUrl().c_str());
     add("Gateway", "%s", g.valid ? g.host.c_str() : "not set");
-    add("Token", "%s", Settings::hasToken() ? "set" : "not set");
+    add("Paired", "%s", Settings::hasToken() ? (Settings::deviceName().length() ?
+        Settings::deviceName().c_str() : "yes") : "no");
+    add("Device ID", "%.12s", Settings::deviceId().c_str());
     add("AI model", "%s", Gateway::modelsLoaded() ? Gateway::currentModelLabel().c_str() : "-");
     add("AI requests", "%lu", (unsigned long)Gateway::requestCount());
     if (Gateway::lastError().length()) add("Last error", "%s", Gateway::lastError().c_str());

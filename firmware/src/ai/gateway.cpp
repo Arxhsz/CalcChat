@@ -14,6 +14,7 @@
 #include "net/ca_roots.h"
 #include "net/http_stream.h"
 #include "net/wifi_manager.h"
+#include "ota/ota.h"
 #include "storage/settings.h"
 
 namespace {
@@ -25,7 +26,7 @@ using Gateway::G_DONE;
 using Gateway::G_ERROR;
 using Gateway::G_CANCELLED;
 
-enum CmdType : uint8_t { CMD_CHAT, CMD_MODELS };
+enum CmdType : uint8_t { CMD_CHAT, CMD_MODELS, CMD_PAIR_START, CMD_PAIR_POLL, CMD_FW_CHECK, CMD_FW_INSTALL };
 
 struct Cmd {
     CmdType type;
@@ -55,6 +56,19 @@ volatile bool cancelReq = false;
 std::vector<Model> models;
 String defaultModel;
 bool modelsOk = false;
+
+// Pairing (written by the task, read by the loop; short strings under lock).
+volatile uint8_t pairSt = CC_PAIR_NONE;
+String pairCode_, pairMsg_, pairSecret_;
+uint32_t pairStartMs = 0, pairPollMs = 0;
+volatile bool pairPollQueued = false;
+
+// Firmware update.
+volatile uint8_t fwSt = CC_FW_IDLE;
+String fwAvail_, fwMsg_, fwPath_;
+uint32_t fwSize_ = 0;
+uint8_t fwSha_[32];
+volatile bool fwReboot = false;
 
 String lastErr;
 uint32_t requests = 0;
@@ -117,8 +131,9 @@ bool openConn(const GatewayUrl &g, Conn &conn, String &err) {
 // Sends the request and parses the response head. Leftover body bytes from
 // the head read are returned in `rest`.
 bool request(Conn &conn, const GatewayUrl &g, const char *method, const char *path,
-             const std::string *body, HttpHead &head, std::string &rest, String &err) {
-    String token = Settings::token();
+             const std::string *body, HttpHead &head, std::string &rest, String &err,
+             bool auth = true) {
+    String token = auth ? Settings::token() : String("");
     String req;
     req.reserve(256);
     req += method;
@@ -127,8 +142,9 @@ bool request(Conn &conn, const GatewayUrl &g, const char *method, const char *pa
     req += path;
     req += " HTTP/1.1\r\nHost: ";
     req += g.host.c_str();
-    req += "\r\nUser-Agent: CalcChat-ESP32/" FW_VERSION "\r\nAccept: application/x-ndjson, application/json\r\n";
-    req += "Authorization: Bearer " + token + "\r\nConnection: close\r\n";
+    req += "\r\nUser-Agent: CalcChat-ESP32/" FW_VERSION "\r\nAccept: application/x-ndjson, application/json, application/octet-stream\r\n";
+    if (token.length()) req += "Authorization: Bearer " + token + "\r\n";
+    req += "Connection: close\r\n";
     if (body) {
         req += "Content-Type: application/json\r\nContent-Length: ";
         req += String((unsigned)body->size());
@@ -233,11 +249,14 @@ String errorFromLine(const std::string &line, int status) {
 
 // --- task --------------------------------------------------------------------
 
+void runModels();
+
 void runChat(uint16_t chatId, std::string *body) {
     requests++;
     GatewayUrl g = parseGatewayUrl(Settings::gatewayUrl().c_str());
     if (!g.valid || !Settings::hasToken()) {
-        setError("Gateway not set up. Use Networks > Phone setup.");
+        setError(Settings::hasToken() ? "Gateway URL not set." :
+                 "Not paired. Open Settings > Pair calculator.");
         return;
     }
     if (!WifiMgr::connected()) {
@@ -355,15 +374,243 @@ void runModels() {
     LOGF("models: %u available, default %s", (unsigned)models.size(), defaultModel.c_str());
 }
 
+
+// --- small JSON calls ---------------------------------------------------------
+
+// One request with a JSON (or empty) body and a JSON reply of at most 4 KB.
+bool jsonCall(const char *method, const char *path, const std::string *body, bool auth,
+              JsonDocument &out, int &status, String &err) {
+    GatewayUrl g = parseGatewayUrl(Settings::gatewayUrl().c_str());
+    if (!g.valid) { err = "Gateway URL not set."; return false; }
+    if (!WifiMgr::connected()) { err = "Wi-Fi not connected."; return false; }
+    Conn conn;
+    if (!openConn(g, conn, err)) return false;
+    HttpHead head;
+    std::string rest, text;
+    if (!request(conn, g, method, path, body, head, rest, err, auth)) {
+        conn.c->stop();
+        return false;
+    }
+    readBody(conn, head, rest, [&](const std::string &line) {
+        if (text.size() < 4096) text += line;
+    }, err);
+    conn.c->stop();
+    status = head.status();
+    if (deserializeJson(out, text) != DeserializationError::Ok) {
+        err = String("Gateway error HTTP ") + status;
+        return false;
+    }
+    if (status != 200) {
+        err = String((const char *)(out["message"] | "Gateway error.")).substring(0, 90);
+        return false;
+    }
+    return true;
+}
+
+void setPair(uint8_t st, const String &msg) {
+    Lock l;
+    pairSt = st;
+    pairMsg_ = msg;
+}
+
+void runPairStart() {
+    JsonDocument req, res;
+    req["device_id"] = Settings::deviceId();
+    req["model"] = "esp32-s3";
+    req["firmware"] = FW_VERSION;
+    std::string body;
+    serializeJson(req, body);
+    int status = 0;
+    String err;
+    if (!jsonCall("POST", "/v1/pair/start", &body, false, res, status, err)) {
+        setPair(CC_PAIR_FAILED, err);
+        return;
+    }
+    Lock l;
+    pairCode_ = (const char *)(res["code"] | "");
+    pairSecret_ = (const char *)(res["poll_secret"] | "");
+    pairStartMs = pairPollMs = millis();
+    pairSt = pairCode_.length() ? CC_PAIR_WAITING : CC_PAIR_FAILED;
+    pairMsg_ = pairCode_.length() ? "Approve this code on the dashboard." : "Gateway sent no code.";
+}
+
+void runPairPoll() {
+    pairPollQueued = false;
+    if (pairSt != CC_PAIR_WAITING) return;
+    JsonDocument req, res;
+    req["device_id"] = Settings::deviceId();
+    req["poll_secret"] = pairSecret_;
+    std::string body;
+    serializeJson(req, body);
+    int status = 0;
+    String err;
+    if (!jsonCall("POST", "/v1/pair/poll", &body, false, res, status, err)) {
+        if (status == 404 || status == 410) setPair(CC_PAIR_FAILED, "Code expired. Start again.");
+        return;   // transient: next poll retries
+    }
+    const char *st = res["status"] | "";
+    if (!strcmp(st, "approved")) {
+        const char *tok = res["token"] | "";
+        if (strlen(tok) < 16) { setPair(CC_PAIR_FAILED, "Gateway sent a bad token."); return; }
+        Settings::setToken(tok);
+        Settings::setDeviceName((const char *)(res["name"] | ""));
+        {
+            Lock l;
+            pairSecret_ = "";
+            pairCode_ = "";
+        }
+        setPair(CC_PAIR_PAIRED, "Paired.");
+        LOGF("pair: approved as '%s'", Settings::deviceName().c_str());
+        runModels();
+    } else if (!strcmp(st, "denied")) {
+        setPair(CC_PAIR_FAILED, "Pairing was denied on the dashboard.");
+    } else if (!strcmp(st, "expired")) {
+        setPair(CC_PAIR_FAILED, "Code expired. Start again.");
+    }
+}
+
+// --- firmware -----------------------------------------------------------------
+
+int hexval(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+bool parseSha(const char *hex, uint8_t out[32]) {
+    if (strlen(hex) != 64) return false;
+    for (int i = 0; i < 32; i++) {
+        int a = hexval(hex[2 * i]), b = hexval(hex[2 * i + 1]);
+        if (a < 0 || b < 0) return false;
+        out[i] = (uint8_t)(a << 4 | b);
+    }
+    return true;
+}
+
+// "1.2.3" > "1.2.10"? Compare numerically per field.
+int cmpVersion(const char *a, const char *b) {
+    for (;;) {
+        long x = strtol(a, (char **)&a, 10), y = strtol(b, (char **)&b, 10);
+        if (x != y) return x < y ? -1 : 1;
+        if (*a != '.' && *b != '.') return 0;
+        if (*a == '.') a++;
+        if (*b == '.') b++;
+    }
+}
+
+void setFw(uint8_t st, const String &msg) {
+    Lock l;
+    fwSt = st;
+    fwMsg_ = msg;
+}
+
+void runFwCheck() {
+    JsonDocument res;
+    int status = 0;
+    String err;
+    if (!jsonCall("GET", "/v1/firmware/latest", nullptr, true, res, status, err)) {
+        setFw(CC_FW_FAILED, status == 404 ? String("No firmware published yet.") : err);
+        return;
+    }
+    const char *ver = res["version"] | "";
+    const char *sha = res["sha256"] | "";
+    const char *path = res["path"] | "";
+    uint32_t size = res["size"] | 0;
+    uint8_t digest[32];
+    if (!*ver || !*path || !size || !parseSha(sha, digest)) {
+        setFw(CC_FW_FAILED, "Bad firmware manifest.");
+        return;
+    }
+    Lock l;
+    fwAvail_ = ver;
+    fwPath_ = path;
+    fwSize_ = size;
+    memcpy(fwSha_, digest, 32);
+    if (cmpVersion(ver, FW_VERSION) > 0) {
+        fwSt = CC_FW_AVAILABLE;
+        fwMsg_ = String("Version ") + ver + " is available.";
+    } else {
+        fwSt = CC_FW_CURRENT;
+        fwMsg_ = "Up to date.";
+    }
+}
+
+void runFwInstall() {
+    if (!fwPath_.length() || !fwSize_) {
+        setFw(CC_FW_FAILED, "Check for updates first.");
+        return;
+    }
+    if (Ota::active()) { setFw(CC_FW_FAILED, "Another update is running."); return; }
+    GatewayUrl g = parseGatewayUrl(Settings::gatewayUrl().c_str());
+    Conn conn;
+    String err;
+    if (!g.valid || !WifiMgr::connected()) { setFw(CC_FW_FAILED, "No Wi-Fi."); return; }
+    setFw(CC_FW_DOWNLOADING, "Downloading...");
+    if (!openConn(g, conn, err)) { setFw(CC_FW_FAILED, err); return; }
+    HttpHead head;
+    std::string rest;
+    if (!request(conn, g, "GET", fwPath_.c_str(), nullptr, head, rest, err)) {
+        conn.c->stop();
+        setFw(CC_FW_FAILED, err);
+        return;
+    }
+    if (head.status() != 200 || head.chunked() || head.contentLength() != (long)fwSize_) {
+        conn.c->stop();
+        setFw(CC_FW_FAILED, String("Download failed (HTTP ") + head.status() + ")");
+        return;
+    }
+    if (!Ota::begin(fwSize_, fwSha_, Ota::SRC_NET, err)) {
+        conn.c->stop();
+        setFw(CC_FW_FAILED, err);
+        return;
+    }
+    bool ok = rest.empty() || Ota::write(0, (const uint8_t *)rest.data(), rest.size(), err);
+    static uint8_t buf[4096];
+    uint32_t lastData = millis();
+    while (ok && Ota::written() < fwSize_) {
+        int avail = conn.c->available();
+        if (avail > 0) {
+            int n = conn.c->read(buf, avail < (int)sizeof buf ? avail : (int)sizeof buf);
+            if (n > 0) {
+                ok = Ota::write(Ota::written(), buf, n, err);
+                lastData = millis();
+            }
+        } else if (!conn.c->connected()) {
+            err = "Connection closed during download.";
+            ok = false;
+        } else if (millis() - lastData > GW_IDLE_MS) {
+            err = "Download stalled.";
+            ok = false;
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(2));
+        }
+    }
+    conn.c->stop();
+    if (!ok) {
+        Ota::abort();
+        setFw(CC_FW_FAILED, err);
+        return;
+    }
+    if (!Ota::finish(err)) { setFw(CC_FW_FAILED, err); return; }
+    setFw(CC_FW_READY, "Installed. Restarting...");
+    fwReboot = true;
+}
+
 void taskMain(void *) {
     Cmd cmd;
     for (;;) {
         if (xQueueReceive(queue, &cmd, portMAX_DELAY) != pdTRUE) continue;
-        if (cmd.type == CMD_CHAT) {
+        switch (cmd.type) {
+        case CMD_CHAT:
             runChat(cmd.chatId, cmd.body);
             delete cmd.body;
-        } else {
-            runModels();
+            break;
+        case CMD_MODELS: runModels(); break;
+        case CMD_PAIR_START: runPairStart(); break;
+        case CMD_PAIR_POLL: runPairPoll(); break;
+        case CMD_FW_CHECK: runFwCheck(); break;
+        case CMD_FW_INSTALL: runFwInstall(); break;
         }
     }
 }
@@ -377,7 +624,64 @@ void begin() {
     queue = xQueueCreate(4, sizeof(Cmd));
     // TLS handshakes need a large stack.
     xTaskCreatePinnedToCore(taskMain, "gateway", 16384, nullptr, 1, &task, 0);
+    if (Settings::hasToken()) pairSt = CC_PAIR_PAIRED;
 }
+
+void queueCmd(CmdType t) {
+    Cmd cmd{t, 0, nullptr};
+    xQueueSend(queue, &cmd, 0);
+}
+
+void loop() {
+    if (pairSt == CC_PAIR_WAITING) {
+        uint32_t now = millis();
+        if (now - pairStartMs > PAIR_MAX_MS) {
+            setPair(CC_PAIR_FAILED, "Code expired. Start again.");
+        } else if (!pairPollQueued && now - pairPollMs > PAIR_POLL_MS) {
+            pairPollMs = now;
+            pairPollQueued = true;
+            queueCmd(CMD_PAIR_POLL);
+        }
+    }
+}
+
+void pairStart() {
+    if (pairSt == CC_PAIR_REQUEST || pairSt == CC_PAIR_WAITING) return;
+    setPair(CC_PAIR_REQUEST, "Asking the gateway for a code...");
+    queueCmd(CMD_PAIR_START);
+}
+
+void pairCancel() {
+    if (pairSt == CC_PAIR_REQUEST || pairSt == CC_PAIR_WAITING)
+        setPair(Settings::hasToken() ? CC_PAIR_PAIRED : CC_PAIR_NONE, "");
+}
+
+void pairForget() {
+    Settings::setToken("");
+    Settings::setDeviceName("");
+    setPair(CC_PAIR_NONE, "Token deleted.");
+}
+
+uint8_t pairState() { return pairSt; }
+String pairCode() { Lock l; return pairCode_; }
+String pairMessage() { Lock l; return pairMsg_; }
+
+void fwCheck() {
+    if (fwSt == CC_FW_CHECKING || fwSt == CC_FW_DOWNLOADING) return;
+    setFw(CC_FW_CHECKING, "Checking...");
+    queueCmd(CMD_FW_CHECK);
+}
+
+void fwInstall() {
+    if (fwSt != CC_FW_AVAILABLE) return;
+    setFw(CC_FW_DOWNLOADING, "Starting download...");
+    queueCmd(CMD_FW_INSTALL);
+}
+
+uint8_t fwState() { return fwSt; }
+String fwAvailable() { Lock l; return fwAvail_; }
+String fwMessage() { Lock l; return fwMsg_; }
+bool fwRebootPending() { return fwReboot; }
 
 bool configured() {
     return parseGatewayUrl(Settings::gatewayUrl().c_str()).valid && Settings::hasToken();

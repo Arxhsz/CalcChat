@@ -38,6 +38,25 @@ String modelLabels();                       // '\n'-separated
 String currentModelLabel();
 bool selectModelByLabel(const String &label);
 
+// Background housekeeping (pairing polls); call from loop().
+void loop();
+
+// Pairing: get a code, show it, wait for approval on the dashboard.
+void pairStart();
+void pairCancel();
+void pairForget();                // delete the token (unpair locally)
+uint8_t pairState();              // CC_PAIR_*
+String pairCode();
+String pairMessage();
+
+// Network firmware update from the gateway.
+void fwCheck();
+void fwInstall();                 // after fwCheck() found CC_FW_AVAILABLE
+uint8_t fwState();                // CC_FW_*
+String fwAvailable();
+String fwMessage();
+bool fwRebootPending();           // installed: main loop reboots
+
 // Diagnostics.
 String lastError();
 uint32_t requestCount();

@@ -1,7 +1,7 @@
 // CalcChat ESP32-S3 firmware.
 // Copyright (c) 2026 Arxhsz. MIT License.
 //
-// Loop (core 1): calculator protocol, Wi-Fi, setup page, console, sleep.
+// Loop (core 1): calculator protocol, Wi-Fi, console, sleep.
 // Gateway task (core 0): HTTPS requests to the AI gateway.
 #include <Arduino.h>
 
@@ -9,7 +9,7 @@
 #include "config.h"
 #include "diag/console.h"
 #include "log.h"
-#include "net/provisioning.h"
+#include "ota/ota.h"
 #include "net/wifi_manager.h"
 #include "power/sleep_manager.h"
 #include "protocol/server.h"
@@ -58,9 +58,17 @@ void setup() {
 void loop() {
     ProtoServer::poll();
     WifiMgr::loop();
-    Provision::loop();
+    Gateway::loop();
     ProtoServer::poll();
     commitFinished();
+
+    // Rollback guard: a new image that runs this long is kept.
+    if (millis() > OTA_CONFIRM_MS) Ota::confirmRunning();
+    if (Gateway::fwRebootPending()) {
+        LOGF("rebooting into the new firmware");
+        delay(200);
+        ESP.restart();
+    }
 
     bool conn = WifiMgr::connected();
     if (conn && !wasConnected && Gateway::configured()) Gateway::refreshModels();
