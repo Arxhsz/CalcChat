@@ -11,6 +11,7 @@ extern int8_t       g_rssi;   /* last known RSSI, from NET_STATUS */
 
 void app_load_config(void);
 void app_save_config(void);
+void app_reset_config(void);   /* defaults; nothing is saved on exit */
 
 /* Open the configured transport and handshake. */
 link_status_t app_connect(void);

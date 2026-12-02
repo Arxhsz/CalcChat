@@ -312,6 +312,33 @@ static void test_link_demo(void)
     CHECK(r.len - 1 == strlen("demo-precise") &&
           !memcmp(r.data + 1, "demo-precise", r.len - 1));
 
+    /* Pairing: code while waiting, then paired (demo approves after ~6 polls). */
+    uint8_t act = CC_PAIR_ACT_START;
+    CHECK(link_request(CC_PAIR, &act, 1, &r) == LINK_OK);
+    CHECK(r.data[0] == CC_PAIR_WAITING && !strcmp((const char *)r.data + 1, "D3M-0K7"));
+    act = CC_PAIR_ACT_STATUS;
+    for (polls = 0; polls < 10 && r.data[0] == CC_PAIR_WAITING; polls++)
+        CHECK(link_request(CC_PAIR, &act, 1, &r) == LINK_OK);
+    CHECK(r.data[0] == CC_PAIR_PAIRED);
+
+    /* Firmware: check -> available -> install -> ready -> current. */
+    act = CC_FW_ACT_CHECK;
+    CHECK(link_request(CC_FW_STATUS, &act, 1, &r) == LINK_OK && r.data[0] == CC_FW_AVAILABLE);
+    act = CC_FW_ACT_INSTALL;
+    CHECK(link_request(CC_FW_STATUS, &act, 1, &r) == LINK_OK && r.data[0] == CC_FW_DOWNLOADING);
+    act = CC_FW_ACT_STATUS;
+    for (polls = 0; polls < 15 && r.data[0] == CC_FW_DOWNLOADING; polls++)
+        CHECK(link_request(CC_FW_STATUS, &act, 1, &r) == LINK_OK);
+    CHECK(r.data[0] == CC_FW_READY && r.data[1] == 100);
+
+    /* Factory reset needs the confirmation word. */
+    CHECK(link_request(CC_FACTORY_RESET, (const uint8_t *)"ERAS", 4, &r) == LINK_REMOTE_ERROR);
+    CHECK(r.err_code == CC_ERR_BAD_PAYLOAD);
+
+    /* The retired phone-setup request is now unknown. */
+    CHECK(link_request(0x14, &act, 1, &r) == LINK_REMOTE_ERROR);
+    CHECK(r.err_code == CC_ERR_UNKNOWN_TYPE);
+
     /* Unknown request type -> ERROR, not a hang. */
     CHECK(link_request(0x5E, NULL, 0, &r) == LINK_REMOTE_ERROR);
     CHECK(r.err_code == CC_ERR_UNKNOWN_TYPE);

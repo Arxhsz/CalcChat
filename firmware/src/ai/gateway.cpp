@@ -509,7 +509,7 @@ void runFwCheck() {
     JsonDocument res;
     int status = 0;
     String err;
-    if (!jsonCall("GET", "/v1/firmware/latest", nullptr, true, res, status, err)) {
+    if (!jsonCall("GET", "/v1/firmware/latest?variant=" FW_VARIANT, nullptr, true, res, status, err)) {
         setFw(CC_FW_FAILED, status == 404 ? String("No firmware published yet.") : err);
         return;
     }

@@ -6,16 +6,29 @@
 
 app_config_t g_cfg;
 int8_t       g_rssi = -60;
+bool         g_quit;
+static bool  no_save;
+
+static void defaults(void)
+{
+    g_cfg.magic = CONFIG_MAGIC;
+    g_cfg.theme = THEME_DARK;
+    g_cfg.link_mode = LINK_MODE_UART;
+    g_cfg.uart_divisor = UART_DEFAULT_DIVISOR;
+}
+
+void app_reset_config(void)
+{
+    defaults();
+    no_save = true;
+}
 
 void app_load_config(void)
 {
     uint8_t h;
     app_config_t c;
 
-    g_cfg.magic = CONFIG_MAGIC;
-    g_cfg.theme = THEME_DARK;
-    g_cfg.link_mode = LINK_MODE_UART;
-    g_cfg.uart_divisor = UART_DEFAULT_DIVISOR;
+    defaults();
 
     h = ti_Open(CONFIG_APPVAR, "r");
     if (!h)
@@ -33,6 +46,8 @@ void app_load_config(void)
 
 void app_save_config(void)
 {
+    if (no_save)
+        return;
     uint8_t h = ti_Open(CONFIG_APPVAR, "w");
     if (!h)
         return;
@@ -84,7 +99,6 @@ const char *app_wifi_state_text(uint8_t state)
     case CC_WIFI_CONNECTING:   return "Connecting";
     case CC_WIFI_CONNECTED:    return "Connected";
     case CC_WIFI_FAILED:       return "Failed";
-    case CC_WIFI_PROVISIONING: return "Setup mode";
     default:                   return "Unknown";
     }
 }

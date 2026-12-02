@@ -16,7 +16,11 @@ enum {
     S_STREAMING,
     S_SLEEP,
     S_DIVISOR,
+    S_PAIR,
+    S_UPDATE,
+    S_BRIDGE,
     S_RECONNECT,
+    S_FACTORY,
     S_SELFTEST,
     S_EXT_LOOP,
     S_TX_TOGGLE,
@@ -108,9 +112,21 @@ static const char *label(uint16_t i, void *ctx, const char **right)
         snprintf(val, sizeof val, "%u (~%lu bd)", g_cfg.uart_divisor,
                  3000000UL / g_cfg.uart_divisor);
         return "UART divisor";
+    case S_PAIR:
+        *right = NULL;
+        return "Pair calculator";
+    case S_UPDATE:
+        *right = NULL;
+        return "ESP32 firmware update";
+    case S_BRIDGE:
+        *right = NULL;
+        return "USB bridge (Mac app)";
     case S_RECONNECT:
         *right = NULL;
         return "Reconnect ESP32";
+    case S_FACTORY:
+        *right = NULL;
+        return "Factory reset";
     case S_SELFTEST:
         *right = NULL;
         return "UART internal self-test";
@@ -232,6 +248,23 @@ static void activate(uint16_t i)
         reconnect();
         break;
 
+    case S_PAIR:
+        scr_pair();
+        break;
+
+    case S_UPDATE:
+        scr_update();
+        break;
+
+    case S_BRIDGE:
+        scr_bridge();
+        break;
+
+    case S_FACTORY:
+        if (scr_factory_reset())
+            g_quit = true;
+        break;
+
     case S_SELFTEST: {
         char out[64];
         ui_busy("Testing UART...");
@@ -302,6 +335,8 @@ void scr_settings(void)
         case sk_Graph:
         case sk_Right:
             activate(sel);
+            if (g_quit)
+                return;
             break;
         default:
             break;

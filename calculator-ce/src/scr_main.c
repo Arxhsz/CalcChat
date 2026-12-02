@@ -210,5 +210,7 @@ void scr_menu(void)
         case 4: scr_info();        break;
         default: return;
         }
+        if (g_quit)
+            return;
     }
 }

@@ -5,7 +5,7 @@
 #include <time.h>
 
 #define APP_NAME            "CalcChat"
-#define APP_VERSION         "0.1.0"
+#define APP_VERSION         "0.2.0"
 #define APP_TAGLINE         "Intelligence. Built in."
 
 /* Settings appvar (fileioc). 8 chars max. */

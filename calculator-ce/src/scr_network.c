@@ -1,4 +1,5 @@
-/* Network manager: status, saved profiles, scan + connect, phone setup. */
+/* Network manager: status, saved profiles, scan + connect. Networks are
+ * picked and passwords typed right here on the calculator. */
 #include <stdio.h>
 #include <string.h>
 #include <sys/timers.h>
@@ -195,67 +196,6 @@ static void scan_screen(void)
     }
 }
 
-static void phone_setup_screen(void)
-{
-    link_reply_t r;
-    uint8_t action = 1;
-    char ssid[CC_MAX_SSID + 1], pass[CC_MAX_WIFI_PASS + 1], url[40];
-
-    ui_busy("Starting setup hotspot...");
-    if (link_request(CC_NET_PROVISION, &action, 1, &r) != LINK_OK) {
-        ui_message("Setup failed", "The ESP32 did not start its hotspot.");
-        return;
-    }
-    pr_t pr;
-    pr_init(&pr, r.data, r.len);
-    (void)pr_u8(&pr);
-    pr_str(&pr, ssid, sizeof ssid);
-    pr_str(&pr, pass, sizeof pass);
-    pr_str(&pr, url, sizeof url);
-
-    clock_t last = 0;
-    bool done = false;
-
-    for (;;) {
-        if (!done && TICKS_SINCE(last) > MS_TO_TICKS(1000)) {
-            last = clock();
-            if (fetch_status() && st_state == CC_WIFI_CONNECTED)
-                done = true;
-        }
-
-        ui_begin_frame();
-        ui_header("Set Up With Phone");
-        int y = UI_BODY_Y + 6;
-        ui_text(UI_MARGIN, y, "1. On your phone, join this Wi-Fi:", C_MUTED);
-        ui_text(UI_MARGIN + 16, y + 14, ssid, C_ACCENT);
-        ui_text(UI_MARGIN + 16, y + 26, "Password:", C_MUTED);
-        ui_text(UI_MARGIN + 96, y + 26, pass, C_TEXT);
-        ui_text(UI_MARGIN, y + 46, "2. Open this address in a browser:", C_MUTED);
-        ui_text(UI_MARGIN + 16, y + 60, url, C_ACCENT);
-        ui_text(UI_MARGIN, y + 80, "3. Pick your network, enter its", C_MUTED);
-        ui_text(UI_MARGIN + 24, y + 92, "password, and save.", C_MUTED);
-
-        if (done) {
-            char m[48];
-            snprintf(m, sizeof m, "Connected to %s", st_ssid);
-            ui_text_center(y + 124, m, C_ACCENT);
-        } else {
-            ui_text_center(y + 124, "Waiting for setup...", C_WARN);
-        }
-        ui_softkeys(done ? "Done" : "Cancel", "", "", "", done ? "Done" : "");
-        ui_end_frame();
-
-        uint8_t k = ui_poll_key();
-        if (k == sk_Yequ || k == sk_Clear || ((k == sk_Graph || k == sk_Enter) && done)) {
-            if (!done) {
-                action = 0;
-                link_request(CC_NET_PROVISION, &action, 1, &r);
-            }
-            return;
-        }
-    }
-}
-
 void scr_networks(void)
 {
     uint16_t sel = 0, top = 0;
@@ -303,12 +243,12 @@ void scr_networks(void)
 
             ui_text(UI_MARGIN, y + 34, "SAVED NETWORKS", C_MUTED);
             if (!saved_count)
-                ui_text(UI_MARGIN, y + 50, "None yet. Scan or set up with phone.",
+                ui_text(UI_MARGIN, y + 50, "None yet. Press [window] Scan.",
                         C_MUTED);
             else
                 ui_list(y + 46, 6, saved_count, sel, &top, saved_label, NULL);
         }
-        ui_softkeys("Back", "Scan", "Phone", "Forget", "Reload");
+        ui_softkeys("Back", "Scan", "", "Forget", "Reload");
         ui_end_frame();
 
         uint8_t k = ui_poll_key();
@@ -332,11 +272,6 @@ void scr_networks(void)
         case sk_Window:
             if (ok)
                 scan_screen();
-            reload = true;
-            break;
-        case sk_Zoom:
-            if (ok)
-                phone_setup_screen();
             reload = true;
             break;
         case sk_Trace:

@@ -5,9 +5,14 @@
 
 #define FW_NAME           "CalcChat"
 #define FW_VERSION_MAJOR  0
-#define FW_VERSION_MINOR  1
+#define FW_VERSION_MINOR  2
 #define FW_VERSION_PATCH  0
-#define FW_VERSION        "0.1.0"
+#define FW_VERSION        "0.2.0"
+
+// Which OTA image this build takes from the gateway (manifest variant).
+#ifndef FW_VARIANT
+#define FW_VARIANT        "calc"
+#endif
 
 // Calculator link. 115200 matches CE divisor 26 if the CE UART clock is
 // 3 MHz (CEmu model). UNVERIFIED on hardware; change both sides together.

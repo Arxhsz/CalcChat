@@ -62,7 +62,13 @@ static int8_t   gen_chat;
 static uint8_t  wifi_state;
 static char     wifi_ssid[CC_MAX_SSID + 1];
 static int8_t   wifi_rssi;
-static uint8_t  connect_polls, provision_polls, scan_polls;
+static uint8_t  connect_polls, scan_polls;
+
+/* Simulated pairing / firmware update. */
+static uint8_t  pair_state = CC_PAIR_NONE;
+static uint8_t  pair_polls;
+static uint8_t  fw_state = CC_FW_IDLE;
+static uint8_t  fw_pct;
 static bool     scanning;
 
 static char     saved[CC_MAX_SAVED_NETS][CC_MAX_SSID + 1];
@@ -270,7 +276,8 @@ static void handle(uint8_t type, const uint8_t *pl, uint16_t len,
         pw_u8(w, CC_PROTO_VERSION);
         pw_u8(w, 0); pw_u8(w, 1); pw_u8(w, 0);
         pw_u16(w, CC_CAP_WIFI | CC_CAP_CHAT_STORE | CC_CAP_STREAMING |
-                  CC_CAP_PROVISION | CC_CAP_DEMO);
+                  CC_CAP_PAIRING | CC_CAP_OTA | CC_CAP_FACTORY_RESET |
+                  CC_CAP_DEMO);
         pw_u8(w, wifi_state);
         break;
 
@@ -305,11 +312,6 @@ static void handle(uint8_t type, const uint8_t *pl, uint16_t len,
         if (wifi_state == CC_WIFI_CONNECTING && ++connect_polls >= 3) {
             wifi_state = CC_WIFI_CONNECTED;
             wifi_rssi = -55;
-        }
-        if (wifi_state == CC_WIFI_PROVISIONING && ++provision_polls >= 8) {
-            wifi_state = CC_WIFI_CONNECTED;
-            strcpy(wifi_ssid, "HomeNet-2G");
-            wifi_rssi = -48;
         }
         pw_u8(w, wifi_state);
         pw_u8(w, (uint8_t)wifi_rssi);
@@ -366,19 +368,65 @@ static void handle(uint8_t type, const uint8_t *pl, uint16_t len,
         break;
     }
 
-    case CC_NET_PROVISION: {
+    case CC_PAIR: {
         uint8_t action = pr_u8(&r);
-        if (action == 1) {
-            wifi_state = CC_WIFI_PROVISIONING;
-            provision_polls = 0;
-        } else if (action == 0 && wifi_state == CC_WIFI_PROVISIONING) {
-            wifi_state = saved_count ? CC_WIFI_FAILED : CC_WIFI_NO_PROFILE;
+        if (action == CC_PAIR_ACT_START) {
+            if (wifi_state != CC_WIFI_CONNECTED) {
+                err(w, CC_ERR_NO_WIFI, "Connect to Wi-Fi first.", rtype);
+                break;
+            }
+            pair_state = CC_PAIR_WAITING;
+            pair_polls = 0;
+        } else if (action == CC_PAIR_ACT_CANCEL && pair_state == CC_PAIR_WAITING) {
+            pair_state = CC_PAIR_NONE;
+        } else if (action == CC_PAIR_ACT_FORGET) {
+            pair_state = CC_PAIR_NONE;
+        } else if (pair_state == CC_PAIR_WAITING && ++pair_polls >= 6) {
+            pair_state = CC_PAIR_PAIRED;     /* "approved" after ~6 s */
         }
-        bool active = wifi_state == CC_WIFI_PROVISIONING;
-        pw_u8(w, active);
-        pw_str(w, "CALC-7F3A");
-        pw_str(w, "k3x9-p2m4-q8");
-        pw_str(w, "http://192.168.4.1");
+        pw_u8(w, pair_state);
+        pw_str(w, pair_state == CC_PAIR_WAITING ? "D3M-0K7" : "");
+        pw_str(w, pair_state == CC_PAIR_PAIRED ? "Demo CE" : "");
+        pw_str(w, pair_state == CC_PAIR_WAITING ? "Approve this code on the dashboard." :
+                  pair_state == CC_PAIR_PAIRED ? "Paired." : "");
+        break;
+    }
+
+    case CC_FW_STATUS: {
+        uint8_t action = pr_u8(&r);
+        if (action == CC_FW_ACT_CHECK) {
+            fw_state = CC_FW_AVAILABLE;
+        } else if (action == CC_FW_ACT_INSTALL && fw_state == CC_FW_AVAILABLE) {
+            fw_state = CC_FW_DOWNLOADING;
+            fw_pct = 0;
+        } else if (fw_state == CC_FW_DOWNLOADING) {
+            fw_pct = fw_pct >= 90 ? 100 : (uint8_t)(fw_pct + 10);
+            if (fw_pct == 100)
+                fw_state = CC_FW_READY;
+        } else if (fw_state == CC_FW_READY) {
+            fw_state = CC_FW_CURRENT;        /* "rebooted" into it */
+        }
+        pw_u8(w, fw_state);
+        pw_u8(w, fw_state == CC_FW_READY ? 100 : fw_pct);
+        pw_str(w, fw_state == CC_FW_CURRENT ? "0.2.1" : "0.2.0");
+        pw_str(w, fw_state == CC_FW_IDLE ? "" : "0.2.1");
+        pw_str(w, fw_state == CC_FW_AVAILABLE ? "Version 0.2.1 is available." :
+                  fw_state == CC_FW_DOWNLOADING ? "Downloading..." :
+                  fw_state == CC_FW_READY ? "Installed. Restarting..." :
+                  fw_state == CC_FW_CURRENT ? "Up to date." : "");
+        break;
+    }
+
+    case CC_FACTORY_RESET: {
+        uint16_t n;
+        const uint8_t *word = pr_rest(&r, &n);
+        if (n != 5 || memcmp(word, "ERASE", 5) != 0) {
+            err(w, CC_ERR_BAD_PAYLOAD, "Confirmation word missing.", rtype);
+            break;
+        }
+        initialised = false;     /* next open starts from scratch */
+        pair_state = CC_PAIR_NONE;
+        fw_state = CC_FW_IDLE;
         break;
     }
 

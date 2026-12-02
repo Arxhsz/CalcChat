@@ -11,5 +11,12 @@ void scr_history(void);
 void scr_networks(void);
 void scr_settings(void);
 void scr_info(void);
+void scr_pair(void);
+void scr_update(void);
+void scr_bridge(void);
+bool scr_factory_reset(void);  /* true = everything erased; app should exit */
+
+/* Set when the app should close (e.g. after a factory reset). */
+extern bool g_quit;
 
 #endif

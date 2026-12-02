@@ -130,7 +130,7 @@ void ui_wifi_icon(int x, int y, uint8_t state, int8_t rssi)
     if (state == CC_WIFI_CONNECTED) {
         color = C_ACCENT;
         bars = rssi > -55 ? 4 : rssi > -67 ? 3 : rssi > -75 ? 2 : 1;
-    } else if (state == CC_WIFI_CONNECTING || state == CC_WIFI_PROVISIONING) {
+    } else if (state == CC_WIFI_CONNECTING) {
         color = C_WARN;
         bars = 2;
     }
