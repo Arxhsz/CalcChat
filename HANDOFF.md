@@ -17,8 +17,7 @@ Never put secrets here (tokens, keys, PINs): name the file or secret instead.
   - Protected by Cloudflare Access (Zero Trust Free, team `<your-team>`),
     scope "All traffic", policy "Cloudflare account members".
   - Secrets set: `ACCESS_TEAM`, `ACCESS_AUD`, `ADMIN_TOKEN`. `ADMIN_EMAILS` (optional) not set.
-- **Uncommitted work:** a large set of changes on `main` is not committed yet
-  (see `git status`). Last commit: 7b028f9.
+- **Commits:** all work up to 2026-12-02 is committed on `main` (754df02), not pushed.
 - **Live vs repo:** as of 2026-12-02 the repo matches what is deployed for both Workers.
   Deploy from this repo only, not from copies elsewhere, or the next deploy undoes work.
 - **Firmware:** `firmware/src/ai/gateway.cpp` now registers the ESP32 as
@@ -48,5 +47,5 @@ what changed, what is deployed, what is left.
   `~/Documents/Codex/2026-12-02/new-chat-2/calcchat-dashboard-update/`):
   reset times on limits, readable calculator model names, dialog for device
   actions, firmware + virtual ESP32 sending the calculator model.
-- Backend tests: 65 pass. Nothing committed. Firmware not compiled.
+- Backend tests: 65 pass. Committed as 754df02 (not pushed). Firmware not compiled.
 - Started this file.
